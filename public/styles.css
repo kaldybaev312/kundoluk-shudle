@@ -272,3 +272,7 @@ table.grid.one .lesson { font-size: 13px; }
 @media (max-width: 800px) { table.grid.one { min-width: 720px; } }
 table.grid.one .c-pair { left: 0; width: 64px; min-width: 64px; }
 td.cell.dz-warn { background: #fff8e6 !important; box-shadow: inset 0 0 0 2px #f2c66d; }
+.common-link { margin-bottom: 12px; border-color: #b9dccf; }
+.cl-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cl-row .inp { flex: 1; min-width: 260px; font-family: ui-monospace, monospace; font-size: 13px; }
+.cl-msg { white-space: pre-wrap; background: #f6f8f9; border-radius: 8px; padding: 10px; font: 13px/1.5 inherit; margin: 6px 0 0; }

@@ -389,3 +389,24 @@ test('pl3service: расписание для СКУД и сопоставлен
   assert.equal(m.staff[0].teacherId, 't');
   assert.equal(m.staff[1].teacherId, null);
 });
+
+test('общая ссылка анкеты: найти себя по ФИО и получить личную ссылку', async () => {
+  const svc = await kdService();
+  const c = await svc.surveyCommon({});
+  assert.ok(c.token && c.enabled);
+  const d = await svc.dir();
+  const t = d.teachers.find((x) => (x.full || x.short).split(' ')[0].length >= 4);
+  const fam = (t.full || t.short).split(' ')[0];
+  const r = await svc.surveyFind(c.token, fam.slice(0, 4).toLowerCase());
+  assert.ok(r.items.some((x) => x.teacherId === t.id), 'нашёл по началу фамилии');
+  assert.equal((await svc.surveyFind(c.token, 'ab')).items.length, 0);
+  const cl = await svc.surveyClaim(c.token, t.id);
+  const own = await svc.surveyGet(cl.token);
+  assert.ok(own.teacher);
+  // старая ссылка после замены не работает; выключенная — тоже
+  const c2 = await svc.surveyCommon({ regen: true });
+  await assert.rejects(svc.surveyFind(c.token, fam), (e) => e.status === 404);
+  await svc.surveyCommon({ enabled: false });
+  await assert.rejects(svc.surveyFind(c2.token, fam), (e) => e.status === 404);
+  assert.ok((await svc.surveyLinks()).find((x) => x.teacherId === t.id).viaCommon);
+});

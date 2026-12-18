@@ -85,6 +85,9 @@ app.get('/api/public/schedule', (req, res, next) => { res.set('Access-Control-Al
 // анкета преподавателя — по личной ссылке, без пароля администратора
 app.get('/api/survey/:token', h((req) => svc.surveyGet(req.params.token)));
 app.post('/api/survey/:token', h((req) => svc.surveySubmit(req.params.token, req.body || {})));
+app.get('/api/survey-common/:ct/find', h((req) => svc.surveyFind(req.params.ct, req.query.q)));
+app.post('/api/survey-common/:ct/claim', h((req) => svc.surveyClaim(req.params.ct, (req.body || {}).teacherId)));
+app.get('/s/c/:ct', (req, res) => res.sendFile(path.join(__dirname, 'public', 'survey.html')));
 app.get('/api/survey/:token/schedule', h((req) => svc.teacherSchedule(req.params.token, req.query.week)));
 app.get('/s/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'survey.html')));
 app.get('/api/public/meta', (req, res, next) => { res.set('Access-Control-Allow-Origin', '*'); next(); }, h(async () => {
@@ -198,6 +201,7 @@ api.post('/weeks/:w/prepare', h((req) => svc.prepareWeek(req.params.w, req.body 
 api.get('/setup', h((req) => svc.setupStatus(req.query.week)));
 api.get('/weeks/:w/attention', h((req) => svc.attention(req.params.w)));
 api.get('/journal', h(() => svc.journal()));
+api.post('/survey-admin/common', h((req) => svc.surveyCommon(req.body || {})));
 api.get('/survey-admin/links', h(() => svc.surveyLinks()));
 api.get('/survey-admin/review', h(() => svc.surveyReview()));
 api.post('/survey-admin/review', h((req) => svc.surveyDecide(req.body.teacherId, req.body.itemId, req.body.action)));

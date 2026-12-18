@@ -68,6 +68,7 @@ export class LocalApi {
   async pl3Status() { return { configured: false, demo: true }; }
   async pl3Send() { throw new Error('В демо-версии связи с pl3service нет'); }
   async pl3StaffDay() { throw new Error('В демо-версии связи с pl3service нет'); }
+  async surveyCommon() { return { token: '', enabled: false }; }
   attention(w) { return this.svc.attention(w); }
   journal() { return this.svc.journal(); }
   deleteGroups(ids) { return this.svc.deleteGroups(ids); }

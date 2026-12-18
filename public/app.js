@@ -1111,8 +1111,8 @@ function openAvail(id) {
 // ---------- анкета преподавателей ----------
 async function loadSurvey() {
   if (api.mode === 'local') { S.survey = { local: true }; return; }
-  const [links, review] = await Promise.all([api.surveyLinks(), api.surveyReview()]);
-  S.survey = { links, review };
+  const [links, review, common] = await Promise.all([api.surveyLinks(), api.surveyReview(), api.surveyCommon({})]);
+  S.survey = { links, review, common };
 }
 const surveyUrl = (t) => `${location.origin}/s/${t}`;
 function renderSurvey() {
@@ -1124,7 +1124,8 @@ function renderSurvey() {
   const KIND = { hours: 'часы', vacancy: 'вакансия → ведёт', notMine: 'не ведёт', missing: 'нет в нагрузке', poDays: 'дни П/О', note: 'заметка' };
   const ACT = { hours: 'Принять часы', vacancy: 'Назначить', notMine: 'Убрать из строки', poDays: 'Сделать правило' };
   let html = `<div class="kpis"><div class="kpi"><b>${done}</b><span>ответили</span></div><div class="kpi"><b>${opened}</b><span>открыли, не отправили</span></div><div class="kpi"><b>${sv.links.length - done - opened}</b><span>не открывали</span></div><div class="kpi ${nw.length ? 'bad' : ''}"><b>${nw.length}</b><span>исправлений на проверку</span></div></div>
-  <p class="hint">Каждому — личная ссылка без пароля (не пересылайте чужие). В анкете уже заполнены его нагрузка из Kundoluk и расписание. <b>Сразу в программу</b> попадают явка, кабинет, максимум пар, прочитанные часы и «могу заменить». <b>На проверку вам</b> — исправления нагрузки: принять в программе или исправить в Kundoluk.</p>`;
+  ${renderCommonLink(sv)}
+  <p class="hint">Можно и по-старому: каждому — личная ссылка без пароля (не пересылайте чужие). В анкете уже заполнены его нагрузка из Kundoluk и расписание. <b>Сразу в программу</b> попадают явка, кабинет, максимум пар, прочитанные часы и «могу заменить». <b>На проверку вам</b> — исправления нагрузки: принять в программе или исправить в Kundoluk.</p>`;
   if (nw.length) {
     html += `<div class="card"><div class="hd"><h3>На проверку (${nw.length})</h3></div><table class="tlist"><tbody>${nw.map((r) => `<tr><td class="nowrap"><b>${esc(r.teacher)}</b></td><td><span class="badge">${KIND[r.kind] || r.kind}</span> ${esc(r.text)}</td><td class="nowrap">${ACT[r.kind] ? `<button class="btn sm primary" data-act="sv-dec" data-t="${r.teacherId}" data-i="${r.id}" data-a="accept">${ACT[r.kind]}</button> ` : ''}<button class="btn sm" data-act="sv-dec" data-t="${r.teacherId}" data-i="${r.id}" data-a="done" title="Исправлено в Kundoluk / учтено">Учтено</button> <button class="btn sm ghost" data-act="sv-dec" data-t="${r.teacherId}" data-i="${r.id}" data-a="reject">Отклонить</button></td></tr>`).join('')}</tbody></table>
       <p class="hint" style="padding:0 12px">«Принять часы» — программа считает по исправленным часам (сохраняется и после загрузки из Kundoluk), но лучше исправить и в Kundoluk. «Нет в нагрузке» добавляется только в Kundoluk — после исправления нажмите «Загрузить» из Kundoluk.</p></div>`;
@@ -1135,6 +1136,21 @@ function renderSurvey() {
       <td class="nowrap"><button class="btn sm ghost" data-act="sv-copy" data-u="${surveyUrl(x.token)}">📋 Копировать</button> <a class="btn sm ghost" href="${surveyUrl(x.token)}" target="_blank">Открыть</a> <a class="btn sm ghost" target="_blank" href="https://wa.me/?text=${encodeURIComponent(`${x.full || x.short}, заполните, пожалуйста, анкету для расписания (3–5 минут): ${surveyUrl(x.token)}`)}">WhatsApp</a></td></tr>`).join('')}
     </tbody></table></div>`;
   return html;
+}
+
+const commonUrl = (t) => `${location.origin}/s/c/${t}`;
+const commonMsg = (u) => `Уважаемые преподаватели! Чтобы расписание составлялось без ошибок, заполните, пожалуйста, короткую анкету (5 минут, с телефона):\n${u}\n\nНайдите себя по фамилии — ваши группы и предметы уже подставлены, нужно только проверить: в какие дни и часы вы можете вести, сколько часов уже прочитано, что в нагрузке не так. После анкеты там же будет ваше расписание — сохраните страницу в закладки.`;
+function renderCommonLink(sv) {
+  const c = sv.common || {};
+  const notYet = sv.links.filter((x) => x.rows && !x.submittedAt);
+  return `<div class="card common-link"><div class="hd"><h3>Одна ссылка для всех</h3><div class="spacer"></div>${c.enabled ? '<span class="badge ok">включена</span>' : '<span class="badge">выключена</span>'}</div><div class="bd">
+    <p style="margin-top:0">Отправьте одну ссылку в общий чат преподавателей. Каждый вводит свою фамилию, видит свои группы и предметы из Kundoluk, нажимает «Это я» — и заполняет свою анкету.</p>
+    <div class="cl-row"><input class="inp" readonly value="${esc(commonUrl(c.token || ''))}" onclick="this.select()"><button class="btn primary" data-act="sv-common-copy">📋 Скопировать с текстом</button><button class="btn" data-act="sv-common-copy" data-plain="1">Только ссылку</button></div>
+    <details><summary class="hint">Текст сообщения</summary><pre class="cl-msg">${esc(commonMsg(commonUrl(c.token || '')))}</pre></details>
+    <div class="cl-row" style="margin-top:8px"><label class="check"><input type="checkbox" data-act="sv-common-on" ${c.enabled ? 'checked' : ''}> ссылка работает</label><button class="btn sm ghost" data-act="sv-common-regen" title="Старая ссылка перестанет работать">Заменить ссылку</button>
+    ${notYet.length ? `<button class="btn sm" data-act="sv-remind">Напоминание тем, кто не ответил (${notYet.length})</button>` : ''}</div>
+    <p class="hint">Ссылка общая, поэтому найти можно любого преподавателя. Каждый ответ виден в журнале, а исправления нагрузки всё равно идут вам на проверку. Если ссылка ушла не туда — «Заменить ссылку».</p>
+  </div></div>`;
 }
 
 // ---------- настройка один раз ----------
@@ -1630,6 +1646,11 @@ function bindEvents() {
       case 'fix-taught': { if (!(await ask(`Записать расчёт прочитанных часов на ${weekLabel(S.weekId)} как точку отсчёта${$('#fix-over').checked ? ' (введённое вручную перезапишется)' : ''}?`, 'Зафиксировать'))) break; const r = await act(() => api.fixTaught(S.weekId, { source: 'plan', overwrite: $('#fix-over').checked })); if (r) { toast(`Зафиксировано строк: ${r.rows}`); S.setup = await api.setup(S.weekId); S.load = null; render(); } break; }
       case 'prep-next': { const nw = addDays(S.weekId, 7); const r = await act(() => busy('Готовлю неделю…', () => api.prepareWeek(nw, {}))); if (r) { if (r.skipped) toast(`${weekLabel(nw)}: ${r.skipped}`, 'warn'); else { toast(`${weekLabel(nw)}: ${r.lessons} занятий, ошибок ${r.errors}`); S.weekId = nw; S.tab = 'draft'; await loadWeek(); } } break; }
       case 'ap-save': { const autopilot = { enabled: $('#ap-on').checked, weekday: +$('#ap-wd').value, hour: +$('#ap-h').value, basis: ($('[name=ap-b]:checked') || {}).value || 'prev', autoPublish: $('#ap-pub').checked }; await act(() => api.saveSettings({ autopilot }), autopilot.enabled ? 'Автопилот включён' : 'Сохранено'); await refreshDir(); S.setup = await api.setup(S.weekId); render(); break; }
+      case 'sv-common-copy': { const u = commonUrl(S.survey.common.token); const t = el.dataset.plain ? u : commonMsg(u); try { await navigator.clipboard.writeText(t); toast(el.dataset.plain ? 'Ссылка скопирована' : 'Ссылка с текстом скопирована — вставьте в общий чат'); } catch { toast(u); } break; }
+      case 'sv-common-on': { S.survey.common = await api.surveyCommon({ enabled: el.checked }); toast(el.checked ? 'Ссылка включена' : 'Ссылка выключена — по ней больше не открыть'); render(); break; }
+      case 'sv-common-regen': { if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Точно заменить? Старая перестанет работать'; el.classList.add('danger'); break; } S.survey.common = await api.surveyCommon({ regen: true }); toast('Новая ссылка готова'); render(); break; }
+      case 'sv-remind': { const ns = S.survey.links.filter((x) => x.rows && !x.submittedAt).map((x) => x.short); const t = `Напоминание: анкету для расписания ещё не заполнили — ${ns.join(', ')}.
+Ссылка: ${commonUrl(S.survey.common.token)}`; try { await navigator.clipboard.writeText(t); toast('Напоминание скопировано'); } catch { toast(t); } break; }
       case 'sv-copy': { try { await navigator.clipboard.writeText(el.dataset.u); toast('Ссылка скопирована'); } catch { toast(el.dataset.u); } break; }
       case 'sv-copy-all': {
         const list = S.survey.links.filter((x) => !el.dataset.only || !x.submittedAt);

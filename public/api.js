@@ -62,6 +62,7 @@ export class HttpApi {
   pl3Status() { return this._r('GET', '/api/pl3/status'); }
   pl3Send(w) { return this._r('POST', `/api/pl3/send/${w}`); }
   pl3StaffDay(date) { return this._r('GET', '/api/pl3/staff-day' + (date ? '?date=' + date : '')); }
+  surveyCommon(o) { return this._r('POST', '/api/survey-admin/common', o || {}); }
   attention(w) { return this._r('GET', `/api/weeks/${w}/attention`); }
   journal() { return this._r('GET', '/api/journal'); }
   deleteGroups(ids) { return this._r('POST', '/api/groups/delete', { ids }); }

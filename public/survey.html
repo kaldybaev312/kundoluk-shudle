@@ -40,6 +40,11 @@
   .ls .tm { font-weight: 600; color: var(--ink2); }
   .ls.cx { opacity: .55; text-decoration: line-through; }
   .ls .nt { color: var(--warn); font-size: 13px; }
+  .err { color: #b42318; }
+  .cand { border: 1px solid var(--line2); border-radius: 12px; padding: 12px; margin: 10px 0; background: #fff; display: grid; gap: 6px; }
+  .cand .nm { font-weight: 700; font-size: 17px; }
+  .cand .btn { justify-self: start; }
+  .bm { background: #eef6f3; border: 1px solid #cfe6de; border-radius: 10px; padding: 10px 12px; margin: 8px 0 12px; font-size: 14px; }
   @media (max-width: 520px) { .sub { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -86,7 +91,7 @@ function render() {
   const t = S.teacher, A = S.answers || {};
   const ansRow = (id) => (A.rows || []).find((x) => x.rowId === id) || {};
   const av = (t.avail || []).map((a, i) => ((t.offDays || []).includes(i) ? 'off' : a));
-  let h = tabs() + `<h1>Анкета преподавателя</h1><div><b>${esc(t.full || t.short)}</b></div>
+  let h = tabs() + (new URLSearchParams(location.search).get('first') ? `<div class="bm">📌 Сохраните эту страницу в закладки или на главный экран телефона — это ваша личная ссылка: здесь анкета и «Моё расписание». Никому её не пересылайте.</div>` : '') + `<h1>Анкета преподавателя</h1><div><b>${esc(t.full || t.short)}</b></div>
     <p class="hint">3–5 минут. Данные уже заполнены из Kundoluk — проверьте и поправьте. Ответы сразу попадут в составление расписания. ${S.submittedAt ? `<br><b>Вы уже отвечали ${new Date(S.submittedAt).toLocaleString('ru')}</b> — можно изменить и отправить снова.` : ''}</p>`;
   // 1. явка
   h += `<div class="sec"><h2>1. Когда вы можете вести занятия</h2><p class="hint">Если работаете ещё где-то — отметьте это время как «не прихожу» или укажите часы.</p>
@@ -153,7 +158,41 @@ async function send() {
     S.submittedAt = new Date().toISOString(); const bb = document.createElement('button'); bb.className = 'btn primary'; bb.textContent = 'Моё расписание →'; bb.onclick = () => { MODE = 'sch'; showSchedule(); }; ($('.done') || $('#app')).appendChild(bb);
   } catch (e) { $('#st').textContent = e.message; $('#send').disabled = false; }
 }
-load();
+// ---------- общая ссылка: найти себя по ФИО ----------
+const COMMON = (location.pathname.match(/^\/s\/c\/([^/]+)/) || [])[1] || null;
+function commonScreen() {
+  $('#app').innerHTML = `<h1>Анкета преподавателя</h1>
+    <p>Найдите себя по фамилии — откроется ваша анкета: ваши группы и предметы из Kundoluk уже подставлены, нужно только проверить и дополнить.</p>
+    <div class="field"><input class="inp" id="q" placeholder="Фамилия, например: Асанова" autocomplete="off" autofocus style="font-size:18px;padding:12px"></div>
+    <div id="res"></div>
+    <p class="hint" style="margin-top:18px">Если вас нет в списке или группы не ваши — всё равно выберите себя и напишите в анкете, что не так.</p>`;
+  let tm = null, seq = 0;
+  $('#q').oninput = (e) => {
+    clearTimeout(tm);
+    tm = setTimeout(async () => {
+      const my = ++seq;
+      const r = await fetch(`/api/survey-common/${encodeURIComponent(COMMON)}/find?q=${encodeURIComponent(e.target.value)}`);
+      const j = await r.json();
+      if (my !== seq) return;
+      if (!r.ok) { $('#res').innerHTML = `<p class="err">${esc(j.error || 'Ошибка')}</p>`; return; }
+      $('#res').innerHTML = (j.hint ? `<p class="muted">${esc(j.hint)}</p>` : '') + j.items.map((x) => `<div class="cand">
+        <div class="nm">${esc(x.name)}</div>
+        <div class="muted">${x.rows ? `Группы: ${esc(x.groups.join(', '))}${x.moreGroups ? ` и ещё ${x.moreGroups}` : ''}<br>Предметы: ${esc(x.subjects.join(', '))}${x.moreSubjects ? ` и ещё ${x.moreSubjects}` : ''}` : 'В нагрузке Kundoluk пока ничего нет'}</div>
+        <button class="btn primary" data-id="${x.teacherId}">Это я →</button></div>`).join('');
+      $$('#res [data-id]').forEach((b) => (b.onclick = () => claim(b.dataset.id, b)));
+    }, 250);
+  };
+}
+async function claim(id, b) {
+  b.disabled = true; b.textContent = 'Открываю…';
+  const r = await fetch(`/api/survey-common/${encodeURIComponent(COMMON)}/claim`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ teacherId: id }) });
+  const j = await r.json();
+  if (!r.ok) { b.disabled = false; b.textContent = 'Это я →'; alert(j.error || 'Ошибка'); return; }
+  // дальше — личная страница: её можно сохранить в закладки, там же «Моё расписание»
+  try { localStorage.setItem('ks-teacher-link', '/s/' + j.token); } catch { /* */ }
+  location.replace('/s/' + j.token + '?first=1');
+}
+if (COMMON) commonScreen(); else load();
 </script>
 </body>
 </html>
