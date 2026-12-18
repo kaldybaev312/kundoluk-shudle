@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kundoluk+ · Расписание</title>
+<link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%230f6e6a%22/%3E%3Ctext x=%2216%22 y=%2221%22 font-size=%2214%22 text-anchor=%22middle%22 fill=%22white%22 font-family=%22Arial%22 font-weight=%22bold%22%3EK+%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<script type="module">
+  import { start } from '/app.js';
+  import { HttpApi } from '/api.js';
+  start(new HttpApi()).catch((e) => { document.body.innerHTML = '<pre style="padding:20px;color:#c9372c">' + e.stack + '</pre>'; });
+</script>
+</body>
+</html>

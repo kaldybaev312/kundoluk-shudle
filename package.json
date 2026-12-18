@@ -1,0 +1,27 @@
+{
+  "name": "kundoluk-schedule",
+  "version": "1.0.0",
+  "description": "Kundoluk+ · Расписание: черновик/публикация, импорт Excel, нагрузка, автогенерация",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/relay.test.js test/core.test.js",
+    "build:demo": "esbuild public/demo-entry.js --bundle --format=iife --minify --outfile=dist/demo.js"
+  },
+  "author": "",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "mongodb": "^7.10.1",
+    "multer": "^2.5.0",
+    "xlsx": "^0.18.5"
+  },
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "private": true
+}

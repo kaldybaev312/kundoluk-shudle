@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Преподаватель · Расписание ПЛ №3</title>
+<link rel="stylesheet" href="/styles.css">
+<style>
+  body { background: #f4f6f8; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 16px 12px 80px; }
+  h1 { font-size: 20px; margin: 6px 0 2px; }
+  .sec { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-top: 12px; }
+  .sec h2 { font-size: 16px; margin: 0 0 4px; }
+  .sec .hint { margin: 0 0 10px; }
+  .day { display: grid; grid-template-columns: 34px 1fr; gap: 6px; align-items: center; margin-bottom: 6px; }
+  .day .t { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+  .row { border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 8px; }
+  .row.bad { border-color: #f1c27d; background: #fffaf0; }
+  .row b { font-size: 15px; }
+  .opts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0; }
+  .opts label, .chips label { display: inline-flex; gap: 4px; align-items: center; font-size: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips label { border: 1px solid var(--line2); border-radius: 999px; padding: 3px 10px; background: #fff; }
+  .chips label:has(input:checked) { border-color: var(--acc); background: #eef7f6; }
+  .chips input { display: none; }
+  .sub { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--line); padding: 10px 12px; }
+  .bar .in { max-width: 760px; margin: 0 auto; display: flex; gap: 10px; align-items: center; }
+  .inp { width: 100%; }
+  input[type=time].inp, input[type=number].inp { width: 110px; }
+  .muted { color: var(--ink3); }
+  .done { text-align: center; padding: 40px 10px; }
+  .ttabs { display: flex; gap: 6px; margin: 4px 0 6px; }
+  .ttabs button { flex: 1; padding: 10px; border: 1px solid var(--line2); background: #fff; border-radius: 10px; font-weight: 600; }
+  .ttabs button.on { background: var(--acc); color: #fff; border-color: var(--acc); }
+  .wk { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+  .wk b { flex: 1; text-align: center; }
+  .dayh { font-weight: 700; margin: 14px 0 6px; }
+  .ls { display: grid; grid-template-columns: 92px 1fr; gap: 8px; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 6px; }
+  .ls .tm { font-weight: 600; color: var(--ink2); }
+  .ls.cx { opacity: .55; text-decoration: line-through; }
+  .ls .nt { color: var(--warn); font-size: 13px; }
+  @media (max-width: 520px) { .sub { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><p class="muted">Загрузка…</p></div>
+<script>
+const D = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+const token = location.pathname.split('/').pop() || new URLSearchParams(location.search).get('t');
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let S = null, MODE = null, WK = null, SCH = null;
+const mondayOf = (d) => { const x = new Date(d); const k = (x.getDay() + 6) % 7; x.setDate(x.getDate() - k); return x.toISOString().slice(0, 10); };
+const addW = (iso, n) => { const x = new Date(iso + 'T00:00:00'); x.setDate(x.getDate() + 7 * n); return x.toISOString().slice(0, 10); };
+function tabs() { return `<div class="ttabs"><button class="${MODE === 'sch' ? 'on' : ''}" data-m="sch">Моё расписание</button><button class="${MODE === 'sv' ? 'on' : ''}" data-m="sv">Анкета${S.submittedAt ? ' ✓' : ''}</button></div>`; }
+function bindTabs() { $$('[data-m]').forEach((b) => (b.onclick = () => { MODE = b.dataset.m; MODE === 'sch' ? showSchedule() : render(); })); }
+async function showSchedule() {
+  WK = WK || mondayOf(new Date());
+  $('#app').innerHTML = tabs() + '<p class="muted">Загрузка…</p>'; bindTabs();
+  const r = await fetch(`/api/survey/${encodeURIComponent(token)}/schedule?week=${WK}`);
+  SCH = await r.json();
+  const ls = SCH.lessons || [];
+  let h = tabs() + `<div class="wk"><button class="btn" id="wp">‹</button><b>${esc(SCH.weekLabel || WK)}</b><button class="btn" id="wn">›</button></div>`;
+  if (!SCH.published) h += '<p class="muted">Расписание на эту неделю ещё не опубликовано.</p>';
+  else if (!ls.length) h += '<p class="muted">На этой неделе у вас нет занятий.</p>';
+  else for (let d = 0; d < 6; d++) {
+    const x = ls.filter((l) => l.day === d); if (!x.length) continue;
+    h += `<div class="dayh">${['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'][d]}, ${x[0].date ? x[0].date.slice(8, 10) + '.' + x[0].date.slice(5, 7) : ''}</div>` + x.map((l) => `<div class="ls ${l.cancelled ? 'cx' : ''}"><span class="tm">${esc(l.start || '')}${l.end ? '–' + esc(l.end) : ''}</span><div><b>${esc(l.group)}</b> · ${esc(l.subject)}${l.room ? ` <span class="muted">каб. ${esc(l.room)}</span>` : ''}${l.allDay ? ' <span class="muted">(весь день)</span>' : ''}${l.note ? `<div class="nt">${esc(l.note)}</div>` : ''}</div></div>`).join('');
+  }
+  h += `<p class="hint" style="margin-top:14px">Ссылка личная — не пересылайте её. Сохраните страницу в закладки: здесь всегда последняя опубликованная версия${SCH.version ? ` (сейчас v${SCH.version})` : ''}.</p>`;
+  $('#app').innerHTML = h; bindTabs();
+  $('#wp').onclick = () => { WK = addW(WK, -1); showSchedule(); };
+  $('#wn').onclick = () => { WK = addW(WK, 1); showSchedule(); };
+}
+
+async function load() {
+  const r = await fetch('/api/survey/' + encodeURIComponent(token));
+  const j = await r.json();
+  if (!r.ok) { $('#app').innerHTML = `<div class="done"><h1>Ссылка не работает</h1><p>${esc(j.error)}</p></div>`; return; }
+  S = j; MODE = S.submittedAt ? 'sch' : 'sv';
+  MODE === 'sch' ? showSchedule() : render();
+}
+
+function render() {
+  const t = S.teacher, A = S.answers || {};
+  const ansRow = (id) => (A.rows || []).find((x) => x.rowId === id) || {};
+  const av = (t.avail || []).map((a, i) => ((t.offDays || []).includes(i) ? 'off' : a));
+  let h = tabs() + `<h1>Анкета преподавателя</h1><div><b>${esc(t.full || t.short)}</b></div>
+    <p class="hint">3–5 минут. Данные уже заполнены из Kundoluk — проверьте и поправьте. Ответы сразу попадут в составление расписания. ${S.submittedAt ? `<br><b>Вы уже отвечали ${new Date(S.submittedAt).toLocaleString('ru')}</b> — можно изменить и отправить снова.` : ''}</p>`;
+  // 1. явка
+  h += `<div class="sec"><h2>1. Когда вы можете вести занятия</h2><p class="hint">Если работаете ещё где-то — отметьте это время как «не прихожу» или укажите часы.</p>
+    ${D.slice(0, S.days).map((d, i) => { const a = av[i]; const m = !a ? 'all' : a === 'off' ? 'off' : 'time'; return `<div class="day"><b>${d}</b><div class="t">
+      <select class="inp" name="m${i}" style="width:auto"><option value="all" ${m === 'all' ? 'selected' : ''}>весь день</option><option value="time" ${m === 'time' ? 'selected' : ''}>только в часы</option><option value="off" ${m === 'off' ? 'selected' : ''}>не прихожу</option></select>
+      <span class="tm" ${m === 'time' ? '' : 'hidden'}>с <input class="inp" type="time" name="f${i}" value="${a && a.from ? a.from : ''}"> до <input class="inp" type="time" name="t${i}" value="${a && a.to ? a.to : ''}"></span></div></div>`; }).join('')}
+    <div style="margin-top:8px">Не больше пар в день: <input class="inp" type="number" min="1" max="8" name="maxPerDay" value="${t.maxPerDay || ''}" placeholder="как обычно"></div></div>`;
+  // 2. нагрузка
+  h += `<div class="sec"><h2>2. Ваша нагрузка в Kundoluk</h2><p class="hint">По каждой строке: всё верно или что не так, и <b>сколько часов уже прочитано на сегодня</b> (по журналу, можно примерно). Неделя: ${esc(S.weekLabel)}.</p>
+    ${S.rows.length ? S.rows.map((r) => { const a = ansRow(r.rowId); const w = a.wrong || 'ok'; return `<div class="row ${w !== 'ok' ? 'bad' : ''}" data-row="${r.rowId}">
+      <b>${esc(r.group)} · ${esc(r.subject)}</b>${r.subgroup ? ` <span class="muted">(подгр. ${r.subgroup})</span>` : ''} <span class="muted">— ${r.hoursYear} ч в год</span>${r.subjectFull && r.subjectFull !== r.subject ? `<div class="muted" style="font-size:13px">${esc(r.subjectFull)}</div>` : ''}
+      <div class="opts">${[['ok', '✓ верно'], ['hours', 'другие часы'], ['shared', 'веду вместе с кем-то'], ['not-mine', '✗ не веду'], ['other', 'другое']].map(([v, n]) => `<label><input type="radio" name="w_${r.rowId}" value="${v}" ${w === v ? 'checked' : ''}> ${n}</label>`).join('')}</div>
+      <div class="sub"><label>Прочитано часов: <input class="inp" type="number" min="0" max="${r.hoursYear}" name="tg_${r.rowId}" value="${a.taught ?? (r.taughtManual ?? '')}" placeholder="≈${r.taughtCalc ?? ''}"></label>
+        <span class="hrs" ${w === 'hours' ? '' : 'hidden'}>Часов в год на самом деле: <input class="inp" type="number" min="0" name="h_${r.rowId}" value="${a.hours || ''}"></span></div>
+      <input class="inp note" name="n_${r.rowId}" value="${esc(a.note || '')}" placeholder="Пояснение (с кем делите, что не так…)" ${w === 'shared' || w === 'other' || w === 'not-mine' ? '' : 'hidden'} style="margin-top:6px">
+      <div class="opts"><label><input type="checkbox" name="sg_${r.rowId}" ${a.subgroups ? 'checked' : ''}> группа делится на подгруппы</label></div>
+      ${r.kind === 'training' ? `<div style="margin-top:4px">Дни П/О у этой группы: <span class="chips">${D.slice(0, S.days).map((d, i) => `<label><input type="checkbox" name="po_${r.rowId}" value="${i}" ${((A.poDays || []).find((p) => p.rowId === r.rowId) || { days: [] }).days.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</span> <label class="muted"><input type="checkbox" name="pot_${r.rowId}" ${((A.poDays || []).find((p) => p.rowId === r.rowId) || {}).together ? 'checked' : ''}> вместе с другой группой</label></div>` : ''}
+    </div>`; }).join('') : '<p class="muted">В Kundoluk за вами нет нагрузки. Если вы ведёте предметы — добавьте их в п. 3.</p>'}</div>`;
+  // 3. нет в нагрузке
+  h += `<div class="sec"><h2>3. Чего нет в нагрузке</h2>
+    ${S.fromSchedule.length ? `<p class="hint">По расписанию вы ведёте это, а в нагрузке Kundoluk — нет. Отметьте, если так и есть:</p>${S.fromSchedule.map((x, i) => `<div class="opts"><label><input type="checkbox" name="fs" value="${i}" checked> ${esc(x.group)} · ${esc(x.subject)}</label> <input class="inp" type="number" name="fsh${i}" placeholder="ч в год" style="width:100px"></div>`).join('')}` : ''}
+    ${S.vacancies.length ? `<p class="hint" style="margin-top:10px">Предметы без преподавателя (вакансия). Отметьте, если их ведёте вы:</p><input class="inp" id="vq" placeholder="Поиск: группа или предмет"><div id="vac" style="max-height:220px;overflow:auto;margin-top:6px">${S.vacancies.map((v) => `<label class="vac" style="display:flex;gap:6px;padding:3px 0"><input type="checkbox" name="vac" value="${v.rowId}" ${(A.vacancies || []).includes(v.rowId) ? 'checked' : ''}> ${esc(v.group)} · ${esc(v.subject)} <span class="muted">${v.hoursYear} ч</span></label>`).join('')}</div>` : ''}
+    <p class="hint" style="margin-top:10px">Другое, чего нет нигде:</p><div id="miss"></div><button class="btn sm" type="button" id="addMiss">+ добавить группу и предмет</button></div>`;
+  // 4. кабинет, замены
+  h += `<div class="sec"><h2>4. Кабинет</h2><input class="inp" name="room" list="rooms" value="${esc(t.room)}" placeholder="Например 2/208, мастерская, с/з"><datalist id="rooms">${S.rooms.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div>
+    <div class="sec"><h2>5. Какие ещё предметы можете провести при замене</h2><input class="inp" id="sq" placeholder="Поиск предмета"><div class="chips" id="subs" style="margin-top:8px;max-height:240px;overflow:auto">${S.subjects.map((x) => `<label class="sb"><input type="checkbox" name="can" value="${esc(x)}" ${t.canSubjects.includes(x) ? 'checked' : ''}>${esc(x)}</label>`).join('')}</div></div>
+    <div class="sec"><h2>6. Комментарий</h2><textarea class="inp" name="comment" rows="3" placeholder="Что ещё важно учесть в расписании">${esc(A.comment || '')}</textarea></div>
+    <div class="bar"><div class="in"><button class="btn primary" id="send" style="flex:1;padding:12px">Отправить</button><span id="st" class="muted"></span></div></div>`;
+  $('#app').innerHTML = h;
+  const missRow = (m = {}) => { const div = document.createElement('div'); div.className = 'sub mrow'; div.innerHTML = `<select class="inp" name="mg"><option value="">Группа…</option>${S.groups.map((g) => `<option value="${g.id}" ${m.groupId === g.id ? 'selected' : ''}>${esc(g.code)}</option>`).join('')}</select><input class="inp" name="ms" list="sl" placeholder="Предмет" value="${esc(m.subject || '')}"><input class="inp" type="number" name="mh" placeholder="ч в год" value="${m.hours || ''}">`; $('#miss').appendChild(div); };
+  if (!$('#sl')) { const dl = document.createElement('datalist'); dl.id = 'sl'; dl.innerHTML = S.subjects.map((x) => `<option value="${esc(x)}">`).join(''); document.body.appendChild(dl); }
+  (A.missing || []).filter((m) => !m.fromSchedule).forEach(missRow);
+  $('#addMiss').onclick = () => missRow();
+  document.addEventListener('change', (e) => {
+    const n = e.target.name || '';
+    if (/^m\d$/.test(n)) e.target.parentElement.querySelector('.tm').hidden = e.target.value !== 'time';
+    if (n.startsWith('w_')) { const box = e.target.closest('.row'); const v = e.target.value; box.classList.toggle('bad', v !== 'ok'); $('.hrs', box).hidden = v !== 'hours'; $('.note', box).hidden = !['shared', 'other', 'not-mine'].includes(v); }
+  });
+  const filt = (inp, sel) => inp && (inp.oninput = () => { const q = inp.value.toLowerCase(); $$(sel).forEach((x) => { x.style.display = x.textContent.toLowerCase().includes(q) ? '' : 'none'; }); });
+  filt($('#vq'), '.vac'); filt($('#sq'), '.sb');
+  $('#send').onclick = send;
+  bindTabs();
+}
+
+async function send() {
+  const v = (n) => { const el = $(`[name="${n}"]`); return el ? el.value : ''; };
+  const avail = D.slice(0, S.days).map((_, i) => { const m = v('m' + i); return m === 'off' ? 'off' : m === 'time' ? { from: v('f' + i) || null, to: v('t' + i) || null } : null; });
+  const rows = S.rows.map((r) => ({ rowId: r.rowId, wrong: ($(`[name="w_${r.rowId}"]:checked`) || {}).value || 'ok', taught: v('tg_' + r.rowId), hours: v('h_' + r.rowId), note: v('n_' + r.rowId), subgroups: $(`[name="sg_${r.rowId}"]`).checked }));
+  const poDays = S.rows.filter((r) => r.kind === 'training').map((r) => ({ rowId: r.rowId, groupId: null, group: r.group, days: $$(`[name="po_${r.rowId}"]:checked`).map((x) => +x.value), together: ($(`[name="pot_${r.rowId}"]`) || {}).checked })).filter((p) => p.days.length);
+  for (const p of poDays) p.groupId = (S.groups.find((g) => g.code === p.group) || {}).id;
+  const missing = [
+    ...$$('[name=fs]:checked').map((x) => { const f = S.fromSchedule[+x.value]; return { groupId: f.groupId, subject: f.subject, hours: v('fsh' + x.value), fromSchedule: true }; }),
+    ...$$('.mrow').map((d) => ({ groupId: $('[name=mg]', d).value, subject: $('[name=ms]', d).value.trim(), hours: $('[name=mh]', d).value })).filter((m) => m.groupId && m.subject),
+  ];
+  const bad = rows.find((r) => r.wrong === 'hours' && !+r.hours);
+  if (bad) { $('#st').textContent = 'Укажите правильные часы в год'; return; }
+  const body = { avail, maxPerDay: v('maxPerDay') || null, rows, poDays, missing, vacancies: $$('[name=vac]:checked').map((x) => x.value), room: v('room'), canSubjects: $$('[name=can]:checked').map((x) => x.value), comment: v('comment') };
+  $('#send').disabled = true; $('#st').textContent = 'Отправляю…';
+  try {
+    const r = await fetch('/api/survey/' + encodeURIComponent(token), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Ошибка');
+    $('#app').innerHTML = `<div class="done"><h1>Спасибо!</h1><p>Ответы сохранены и уже учитываются в расписании.${j.review ? `<br>Исправления нагрузки (${j.review}) переданы завучу на проверку.` : ''}</p><p class="muted">Если что-то изменится — откройте эту же ссылку и отправьте снова.</p></div>`;
+    S.submittedAt = new Date().toISOString(); const bb = document.createElement('button'); bb.className = 'btn primary'; bb.textContent = 'Моё расписание →'; bb.onclick = () => { MODE = 'sch'; showSchedule(); }; ($('.done') || $('#app')).appendChild(bb);
+  } catch (e) { $('#st').textContent = e.message; $('#send').disabled = false; }
+}
+load();
+</script>
+</body>
+</html>

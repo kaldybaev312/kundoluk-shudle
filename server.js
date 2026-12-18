@@ -1,0 +1,222 @@
+// Kundoluk+ · Расписание — сервер
+import express from 'express';
+import multer from 'multer';
+import XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
+import crypto from 'crypto';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import { parseWorkbook } from './lib/parser.js';
+import { ScheduleService } from './lib/service.js';
+import { FileStore, MongoStore } from './lib/stores-node.js';
+import { buildWorkbook } from './lib/export-xlsx.js';
+import { weekIdOf } from './lib/util.js';
+import { createRelay } from './lib/relay.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// .env без зависимостей
+try {
+  for (const line of fs.readFileSync(path.join(__dirname, '.env'), 'utf8').split('\n')) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+} catch { /* нет .env */ }
+
+const env = process.env;
+const store = env.MONGODB_URI ? new MongoStore(env.MONGODB_URI, env.MONGODB_DB || 'kundoluk_schedule') : new FileStore(env.DATA_DIR || path.join(__dirname, 'data'));
+const svc = new ScheduleService(store);
+
+const app = express();
+const jsonBody = express.json({ limit: '20mb' });
+app.use((req, res, next) => (req.path.startsWith('/api/relay/') ? next() : jsonBody(req, res, next)));
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 10 } });
+
+// ---------- доступ ----------
+const SECRET = env.ADMIN_PASSWORD || '';
+const tokenOf = (p) => crypto.createHash('sha256').update('ks:' + p).digest('hex');
+const requireAdmin = (req, res, next) => {
+  if (!SECRET) return next();
+  if (req.get('x-auth') === tokenOf(SECRET)) return next();
+  res.status(401).json({ error: 'Нужен вход', auth: true });
+};
+app.post('/api/login', (req, res) => {
+  if (!SECRET) return res.json({ token: '' });
+  if (req.body && req.body.password === SECRET) return res.json({ token: tokenOf(SECRET) });
+  res.status(401).json({ error: 'Неверный пароль' });
+});
+
+const h = (fn) => async (req, res) => {
+  try { res.json(await fn(req, res)); } catch (e) {
+    const status = e.status || (e.code === 'CONFLICTS' ? 409 : 400);
+    res.status(status).json({ error: e.message, code: e.code });
+  }
+};
+
+// ---------- мост к Kundoluk: ретранслятор ----------
+// Закладка «⚡» на вкладке kundoluk.edu.gov.kg шлёт «простые» запросы (text/plain, без предзапроса CORS).
+const relay = createRelay();
+const KD_ORIGIN = 'https://kundoluk.edu.gov.kg';
+const relayRouter = express.Router();
+relayRouter.use((req, res, next) => {
+  if (req.get('origin') === KD_ORIGIN) { res.set('Access-Control-Allow-Origin', KD_ORIGIN); res.set('Vary', 'Origin'); }
+  res.set('Cache-Control', 'no-store');
+  if (req.method === 'OPTIONS') { res.set('Access-Control-Allow-Methods', 'POST'); res.set('Access-Control-Allow-Headers', 'Content-Type'); return res.sendStatus(204); }
+  next();
+}, express.text({ type: () => true, limit: '5mb' }), (req, _res, next) => {
+  try { req.body = typeof req.body === 'string' && req.body ? JSON.parse(req.body) : (req.body && typeof req.body === 'object' ? req.body : {}); } catch { req.body = {}; }
+  next();
+});
+const relayErr = (res, e) => res.status(e.status || 500).json({ error: e.message });
+relayRouter.post('/poll', async (req, res) => { try { res.json(await relay.poll(req.body.ch, { fresh: !!req.body.fresh })); } catch (e) { relayErr(res, e); } });
+relayRouter.post('/result', (req, res) => { try { const b = req.body; res.json({ ok: relay.result(b.ch, b.id, b.status, b.text) }); } catch (e) { relayErr(res, e); } });
+relayRouter.post('/call', async (req, res) => { try { res.json(await relay.call(req.body.ch, req.body)); } catch (e) { relayErr(res, e); } });
+relayRouter.post('/status', (req, res) => res.json({ bridge: relay.alive(String(req.body.ch || '')) }));
+relayRouter.post('/close', (req, res) => res.json({ ok: relay.close(String(req.body.ch || '')) }));
+relayRouter.post('/capture', (req, res) => { try { res.json({ ok: relay.capture(req.body.ch, req.body.item || {}) }); } catch (e) { relayErr(res, e); } });
+relayRouter.post('/captures', (req, res) => { try { res.json({ items: relay.captures(req.body.ch) }); } catch (e) { relayErr(res, e); } });
+app.use('/api/relay', relayRouter);
+
+// ---------- публичное API (сайт, журнал Kundoluk+) ----------
+app.get('/api/public/schedule', (req, res, next) => { res.set('Access-Control-Allow-Origin', '*'); next(); }, h((req) => svc.publicSchedule({
+  weekId: req.query.week, groupId: req.query.group, teacherId: req.query.teacher, groupCode: req.query.groupCode,
+  kundolukTeacherId: req.query.kundolukTeacherId, kundolukGradeId: req.query.kundolukGradeId,
+})));
+// анкета преподавателя — по личной ссылке, без пароля администратора
+app.get('/api/survey/:token', h((req) => svc.surveyGet(req.params.token)));
+app.post('/api/survey/:token', h((req) => svc.surveySubmit(req.params.token, req.body || {})));
+app.get('/api/survey/:token/schedule', h((req) => svc.teacherSchedule(req.params.token, req.query.week)));
+app.get('/s/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'survey.html')));
+app.get('/api/public/meta', (req, res, next) => { res.set('Access-Control-Allow-Origin', '*'); next(); }, h(async () => {
+  const d = await svc.dir();
+  return { groups: d.groups.filter((g) => !g.inactive).map(({ id, code, name, kundolukId }) => ({ id, code, name, kundolukId })), teachers: d.teachers.map(({ id, short, full, kundolukId }) => ({ id, short, full, kundolukId })), weeks: await svc.weeks(), currentWeek: weekIdOf(new Date()) };
+}));
+
+// ---------- админка ----------
+const api = express.Router();
+api.use(requireAdmin);
+api.get('/bootstrap', h(async () => ({ ...(await svc.bootstrap()), mode: 'server', storage: env.MONGODB_URI ? 'mongo' : 'file' })));
+api.get('/weeks/:w', h((req) => svc.getWeek(req.params.w)));
+api.get('/weeks/:w/versions{/:v}', h((req) => svc.getVersion(req.params.w, req.params.v)));
+
+api.post('/import/parse', upload.array('files'), h(async (req) => {
+  const sheets = [];
+  for (const f of req.files || []) {
+    const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
+    try {
+      const wb = XLSX.read(f.buffer, { type: 'buffer', cellStyles: true });
+      sheets.push(...parseWorkbook(wb, name));
+    } catch (e) { sheets.push({ file: name, sheet: '-', ok: false, error: 'Не удалось прочитать файл: ' + e.message, groups: [], lessons: [], warnings: [] }); }
+  }
+  const preview = await svc.previewImport(sheets);
+  return { ...preview, parsed: sheets };
+}));
+api.post('/import/apply', h((req) => svc.applyImport(req.body)));
+api.post('/import/preview', h((req) => svc.previewImport(req.body.sheets || [], req.body)));
+api.get('/cleanup-local', h(() => svc.cleanupLocal({ dry: true })));
+api.post('/cleanup-local', h(() => svc.cleanupLocal()));
+api.post('/subject-map/forget', h((req) => svc.forgetSubjectMap(req.body.groupId)));
+
+api.post('/weeks/:w/lessons', h((req) => svc.upsertLesson(req.params.w, req.body)));
+api.post('/weeks/:w/lessons/delete', h((req) => svc.deleteLessons(req.params.w, req.body.ids || [])));
+api.post('/weeks/:w/lessons/:id/move', h((req) => svc.moveLesson(req.params.w, req.params.id, req.body)));
+api.post('/weeks/:w/lock', h((req) => svc.lockLessons(req.params.w, req.body.ids || [], req.body.locked)));
+api.post('/weeks/:w/undo', h((req) => svc.undo(req.params.w)));
+api.post('/weeks/:w/clear', h((req) => svc.clearDraft(req.params.w, req.body.groupIds)));
+api.post('/weeks/:w/reset', h((req) => svc.resetToPublished(req.params.w)));
+api.post('/weeks/:w/copy-from', h((req) => svc.copyWeek(req.body.fromWeek, req.params.w, req.body.source)));
+api.get('/weeks/:w/publish-preview', h((req) => svc.publishPreview(req.params.w)));
+// ---------- pl3service (СКУД) ----------
+const PL3_URL = (env.PL3_URL || '').replace(/\/+$/, ''), PL3_KEY = env.PL3_API_KEY || '';
+const pl3On = () => !!(PL3_URL && PL3_KEY);
+async function pl3Fetch(pathname, init = {}) {
+  if (!pl3On()) { const e = new Error('Связь с pl3service не настроена: задайте PL3_URL и PL3_API_KEY на сервере'); e.status = 400; throw e; }
+  const r = await fetch(PL3_URL + pathname, { ...init, headers: { 'Content-Type': 'application/json', 'X-Api-Key': PL3_KEY, ...(init.headers || {}) }, signal: AbortSignal.timeout(20000) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.error || `pl3service ответил ${r.status}`); e.status = 502; throw e; }
+  return data;
+}
+async function pl3Send(weekId) {
+  try {
+    const payload = await svc.pl3Payload(weekId);
+    const res = await pl3Fetch('/api/agent/teacher-schedule', { method: 'POST', body: JSON.stringify(payload) });
+    await svc.pl3Log({ weekId, lessons: res.lessons, groups: res.groups, unmatched: res.unmatched || [] });
+    return res;
+  } catch (e) { await svc.pl3Log({ weekId, error: e.message }); throw e; }
+}
+api.get('/pl3/status', h(async () => ({ configured: pl3On(), url: PL3_URL ? PL3_URL.replace(/^https?:\/\//, '') : '', ...(await svc.pl3Log()) })));
+api.post('/pl3/send/:w', h((req) => pl3Send(req.params.w)));
+api.get('/pl3/staff-day', h(async (req) => {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date)) ? req.query.date : new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+  return svc.pl3StaffDay(await pl3Fetch('/api/agent/staff-day?date=' + date), date);
+}));
+api.post('/weeks/:w/publish', h(async (req) => {
+  const r = await svc.publish(req.params.w, req.body || {});
+  // после публикации — сразу в pl3service (в фоне, публикацию не задерживает)
+  if (pl3On() && (await svc.settings()).pl3AutoSend !== false) pl3Send(req.params.w).catch(() => {});
+  return { ...r, pl3: pl3On() };
+}));
+api.post('/weeks/:w/generate', h((req) => svc.generate(req.params.w, req.body || {})));
+api.post('/weeks/:w/generate/apply', h((req) => svc.applyGenerated(req.params.w, req.body.lessons || [])));
+api.get('/weeks/:w/export.xlsx', async (req, res) => {
+  try {
+    const data = await svc.exportData(req.params.w, req.query.which || 'draft', req.query.version);
+    const wb = await buildWorkbook(ExcelJS, data);
+    const name = `Расписание_${req.params.w}${req.query.which === 'published' ? '' : '_черновик'}.xlsx`;
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
+    await wb.xlsx.write(res); res.end();
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+api.get('/load', h((req) => svc.loadReport(req.query.week || weekIdOf(new Date()))));
+api.put('/load', h((req) => svc.saveLoad(req.body.rows || [])));
+api.post('/load/derive', h((req) => svc.deriveLoad(req.body.weekId, req.body.groupIds)));
+
+api.put('/directory', h((req) => svc.saveDirectory(req.body || {})));
+api.post('/directory/merge-teachers', h((req) => svc.mergeTeachers(req.body.fromId, req.body.toId)));
+api.put('/settings', h((req) => svc.saveSettings(req.body || {})));
+
+// данные, полученные браузером через мост
+api.post('/kundoluk/directory', h((req) => svc.applyKundolukDirectory(req.body || {})));
+api.post('/kundoluk/load', h(async (req) => { const r = await svc.importKundolukLoad(req.body || {}); svc._log('kundoluk', `Нагрузка из Kundoluk: ${r.groups} групп, ${r.rows} строк`); return r; }));
+api.post('/kundoluk/weeks', h((req) => svc.applyKundolukWeeks(req.body || {})));
+api.post('/graph/from-kundoluk', h((req) => svc.graphFromKundoluk(req.body.types)));
+api.post('/weeks/:w/apply-graph', h((req) => svc.applyGraphToWeek(req.params.w)));
+api.get('/weeks/:w/forecast/:g', h((req) => svc.forecast(req.params.w, req.params.g)));
+api.get('/weeks/:w/lessons/:id/substitutes', h((req) => svc.substitutes(req.params.w, req.params.id)));
+api.post('/weeks/:w/lessons/:id/substitute', h((req) => svc.setSubstitute(req.params.w, req.params.id, req.body.teacherId || null)));
+api.post('/weeks/:w/lessons/:id/cancel', h((req) => svc.cancelLesson(req.params.w, req.params.id, req.body.reason || null)));
+api.post('/weeks/:w/absence', h((req) => svc.absence(req.params.w, req.body.teacherId, req.body.days)));
+api.post('/weeks/:w/substitutes', h((req) => svc.applySubstitutes(req.params.w, req.body.pairs)));
+api.post('/bells/local', h((req) => svc.saveLocalBells(req.body.bells)));
+api.post('/rules/groups', h((req) => svc.saveGroupRules(req.body.rules)));
+api.post('/rules/subjects', h((req) => svc.saveSubjectRules(req.body.rules)));
+api.post('/weeks/:w/fix-taught', h((req) => svc.fixTaught(req.params.w, req.body || {})));
+api.post('/import/archive', h((req) => svc.importArchive(req.body)));
+api.post('/weeks/:w/prepare', h((req) => svc.prepareWeek(req.params.w, req.body || {})));
+api.get('/setup', h((req) => svc.setupStatus(req.query.week)));
+api.get('/weeks/:w/attention', h((req) => svc.attention(req.params.w)));
+api.get('/journal', h(() => svc.journal()));
+api.get('/survey-admin/links', h(() => svc.surveyLinks()));
+api.get('/survey-admin/review', h(() => svc.surveyReview()));
+api.post('/survey-admin/review', h((req) => svc.surveyDecide(req.body.teacherId, req.body.itemId, req.body.action)));
+api.post('/groups/delete', h((req) => svc.deleteGroups(req.body.ids)));
+api.post('/groups/restore-kd', h((req) => svc.restoreKdGroups(req.body.ids)));
+api.get('/weeks/:w/kundoluk-plan', h((req) => svc.kundolukPlan(req.params.w, req.query.version)));
+api.post('/weeks/:w/kundoluk-pushed', h((req) => svc.markKundolukPushed(req.params.w, req.body.version, req.body.result || {})));
+
+api.get('/backup', h(() => svc.backup()));
+api.post('/restore', h((req) => svc.restore(req.body || {})));
+app.use('/api', api);
+
+// ---------- статика ----------
+app.use('/lib', express.static(path.join(__dirname, 'lib')));
+app.use(express.static(path.join(__dirname, 'public')));
+app.get('/view', (req, res) => res.sendFile(path.join(__dirname, 'public', 'view.html')));
+
+const port = +env.PORT || 3070;
+// автопилот: каждые 10 минут проверяем, не пора ли подготовить следующую неделю
+const tick = () => svc.autopilotTick().then((r) => r && console.log('Автопилот:', JSON.stringify(r))).catch((e) => console.error('Автопилот:', e.message));
+setInterval(tick, 10 * 60 * 1000); setTimeout(tick, 15000);
+app.listen(port, () => console.log(`Расписание: http://localhost:${port}  (хранилище: ${env.MONGODB_URI ? 'MongoDB' : 'файлы'}; Kundoluk — через закладку «⚡ Мост расписания»)`));
