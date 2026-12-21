@@ -99,6 +99,8 @@ export class LocalApi {
     return { blob: new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name: name || 'Часы_преподавателей.xlsx' };
   }
   surveyAdminEdit() { throw new Error('В демо-версии анкет нет'); }
+  archiveFillSurveys(o) { return this.svc.archiveFillSurveys(o); }
+  archiveToDraft(w, target, o) { return this.svc.archiveToDraft(w, target, o); }
   attention(w) { return this.svc.attention(w); }
   journal() { return this.svc.journal(); }
   deleteGroups(ids) { return this.svc.deleteGroups(ids); }

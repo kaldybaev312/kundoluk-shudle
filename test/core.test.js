@@ -463,3 +463,31 @@ test('архив: недели из Kundoluk (журнал → расписан�
   assert.equal(out[0].start, '09:30');
   assert.equal(out[0].room, '208');
 });
+
+test('архив → анкеты преподавателей и черновик недели', async () => {
+  const svc = await kdService();
+  const d = await svc.dir();
+  const rows = (await svc.loadRows()).filter((r) => r.source === 'kundoluk' && r.kind === 'lesson' && (r.teacherIds || []).length);
+  const r0 = rows[0];
+  const g = d.groups.find((x) => x.id === r0.groupId), t = d.teachers.find((x) => x.id === r0.teacherIds[0]);
+  // 5 недель: преподаватель ведёт только Пн и Ср, по 2 пары
+  const lessons = [];
+  for (let k = 0; k < 5; k++) for (const day of [0, 2]) for (const p of [1, 2]) {
+    const dt = new Date(Date.UTC(2026, 8, 14 + 7 * k + day)).toISOString().slice(0, 10);
+    lessons.push({ date: dt, order: p, group: g.code, subject: r0.subjectFull || r0.subject, teacher: t.full || t.short, hours: 2 });
+  }
+  await svc.archiveImport({ format: 'paper', data: { format: 'schedule-paper/1', groups: { [g.code]: g.kundolukId }, lessons } });
+  const res = await svc.archiveFillSurveys({ apply: true });
+  assert.ok(res.filled >= 1);
+  const t2 = (await svc.dir()).teachers.find((x) => x.id === t.id);
+  assert.deepEqual(t2.avail.map((x) => x === 'off'), [false, true, false, true, true, true], 'явка по архиву: только Пн и Ср');
+  const sg = await svc.surveyGet(t2.surveyToken);
+  assert.ok(sg.prefillNote && /20 занятий/.test(sg.prefillNote));
+  assert.equal(sg.submittedAt, null, 'не считается, что ответил сам');
+  // неделя архива → черновик другой недели
+  const r = await svc.archiveToDraft('2026-09-14', '2027-01-11');
+  assert.equal(r.lessons, 4);
+  const w = await svc.getWeek('2027-01-11');
+  assert.equal(w.draft.length, 4);
+  assert.ok(w.draft.every((l) => l.start && g.slots.includes(l.start)));
+});

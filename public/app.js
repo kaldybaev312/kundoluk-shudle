@@ -180,7 +180,7 @@ async function loadWeek() {
 }
 async function loadPub(v) { S.pub = S.week.published ? await api.getVersion(S.weekId, v || S.pubVersion) : null; }
 let AR = null;
-const ar = () => AR || (AR = createArchiveUI({ S, api, $, $$, toast, act, busy, openModal, closeModal, download, render, plural, refreshDir }));
+const ar = () => AR || (AR = createArchiveUI({ S, api, $, $$, toast, act, busy, openModal, closeModal, download, render, plural, refreshDir, loadWeek }));
 async function refreshDir() { const b = await api.bootstrap(); S.boot = b; S.dir = b.dir; S.settings = b.settings; }
 
 function loginModal() {

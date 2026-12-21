@@ -295,3 +295,29 @@ label.sug { display: flex; gap: 8px; align-items: flex-start; padding: 7px 4px; 
 label.sug.info { color: var(--ink2); cursor: default; }
 @media (max-width: 900px) { .ar-rep { grid-template-columns: 1fr; } .ar-list { position: static; max-height: 300px; } }
 @media print { header, #tabs, .ar-bar, .ar-list, .ar-head, .seg, .btn { display: none !important; } .ar-rep { display: block; } }
+/* архив: сетка как на бумаге */
+.ar-wk { min-width: 180px; text-align: center; }
+.ar-grid-wrap { overflow: auto; max-height: calc(100vh - 230px); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+table.ar-grid { border-collapse: separate; border-spacing: 0; font-size: 12px; }
+table.ar-grid th, table.ar-grid td { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+table.ar-grid thead th { position: sticky; top: 0; z-index: 3; background: #f3f6f8; padding: 6px 4px; min-width: 128px; font-weight: 700; }
+table.ar-grid .c0 { position: sticky; left: 0; z-index: 2; background: #fafbfc; min-width: 74px; width: 74px; text-align: left; padding: 6px; vertical-align: top; }
+table.ar-grid .c0 small { display: block; color: var(--ink3); font-weight: 400; }
+table.ar-grid .c1 { position: sticky; left: 74px; z-index: 2; background: #fafbfc; min-width: 26px; width: 26px; color: var(--ink3); text-align: center; }
+table.ar-grid thead .c0, table.ar-grid thead .c1 { z-index: 4; }
+table.ar-grid tr.d0 td, table.ar-grid tr.d0 th { border-top: 2px solid #cfd8de; }
+td.ac { vertical-align: top; padding: 2px; height: 40px; position: relative; }
+td.ac .add { opacity: 0; position: absolute; inset: 2px; border: 1px dashed var(--line2); background: transparent; border-radius: 6px; color: var(--ink3); cursor: pointer; }
+td.ac:hover .add { opacity: 1; }
+td.ac.drop { background: #e8f7ee; box-shadow: inset 0 0 0 2px #7fd1a0; }
+td.ac.whole { background: repeating-linear-gradient(135deg, #f6f8f9 0 6px, #fff 6px 12px); }
+.al { background: hsl(var(--h) 60% 95%); border-left: 3px solid hsl(var(--h) 45% 55%); border-radius: 5px; padding: 3px 5px; margin-bottom: 2px; cursor: pointer; line-height: 1.25; position: relative; }
+.al b { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.al span { display: block; color: var(--ink2); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.al i { position: absolute; right: 4px; top: 3px; font-size: 10px; color: var(--ink3); font-style: normal; }
+.al.bad { box-shadow: inset 0 0 0 1px #f2c66d; }
+.al.bad span { color: var(--warn); }
+.al.cx { opacity: .5; text-decoration: line-through; }
+.al.dim { opacity: .28; }
+.al.hl { box-shadow: 0 0 0 2px hsl(var(--h) 55% 45%); }
+.al.dragging { opacity: .4; }

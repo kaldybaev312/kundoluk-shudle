@@ -92,7 +92,7 @@ function render() {
   const t = S.teacher, A = S.answers || {};
   const ansRow = (id) => (A.rows || []).find((x) => x.rowId === id) || {};
   const av = (t.avail || []).map((a, i) => ((t.offDays || []).includes(i) ? 'off' : a));
-  let h = tabs() + (BYADMIN ? `<div class="bm" style="background:#fff4e5;border-color:#f2c66d">✎ Режим завуча: вы исправляете анкету преподавателя. Сохранится с отметкой «исправлено завучем»${S.submittedAt ? '' : ' (преподаватель её ещё не отправлял)'}.</div>` : '') + (new URLSearchParams(location.search).get('first') ? `<div class="bm">📌 Сохраните эту страницу в закладки или на главный экран телефона — это ваша личная ссылка: здесь анкета и «Моё расписание». Никому её не пересылайте.</div>` : '') + `<h1>Анкета преподавателя</h1><div><b>${esc(t.full || t.short)}</b></div>
+  let h = tabs() + (S.prefillNote && !S.submittedAt ? `<div class="bm">📋 ${esc(S.prefillNote)} Мы уже заполнили анкету за вас — проверьте, исправьте, если что-то не так, и нажмите «Отправить».</div>` : '') + (BYADMIN ? `<div class="bm" style="background:#fff4e5;border-color:#f2c66d">✎ Режим завуча: вы исправляете анкету преподавателя. Сохранится с отметкой «исправлено завучем»${S.submittedAt ? '' : ' (преподаватель её ещё не отправлял)'}.</div>` : '') + (new URLSearchParams(location.search).get('first') ? `<div class="bm">📌 Сохраните эту страницу в закладки или на главный экран телефона — это ваша личная ссылка: здесь анкета и «Моё расписание». Никому её не пересылайте.</div>` : '') + `<h1>Анкета преподавателя</h1><div><b>${esc(t.full || t.short)}</b></div>
     <p class="hint">3–5 минут. Данные уже заполнены из Kundoluk — проверьте и поправьте. Ответы сразу попадут в составление расписания. ${S.submittedAt ? `<br><b>Вы уже отвечали ${new Date(S.submittedAt).toLocaleString('ru')}</b> — можно изменить и отправить снова.` : ''}</p>`;
   // 1. явка
   h += `<div class="sec"><h2>1. Когда вы можете вести занятия</h2><p class="hint">Если работаете ещё где-то — отметьте это время как «не прихожу» или укажите часы.</p>
@@ -105,7 +105,7 @@ function render() {
     ${S.rows.length ? S.rows.map((r) => { const a = ansRow(r.rowId); const w = a.wrong || 'ok'; return `<div class="row ${w !== 'ok' ? 'bad' : ''}" data-row="${r.rowId}">
       <b>${esc(r.group)} · ${esc(r.subject)}</b>${r.subgroup ? ` <span class="muted">(подгр. ${r.subgroup})</span>` : ''} <span class="muted">— ${r.hoursYear} ч в год</span>${r.subjectFull && r.subjectFull !== r.subject ? `<div class="muted" style="font-size:13px">${esc(r.subjectFull)}</div>` : ''}
       <div class="opts">${[['ok', '✓ верно'], ['hours', 'другие часы'], ['shared', 'веду вместе с кем-то'], ['not-mine', '✗ не веду'], ['other', 'другое']].map(([v, n]) => `<label><input type="radio" name="w_${r.rowId}" value="${v}" ${w === v ? 'checked' : ''}> ${n}</label>`).join('')}</div>
-      <div class="sub"><label>Прочитано часов: <input class="inp" type="number" min="0" max="${r.hoursYear}" name="tg_${r.rowId}" value="${a.taught ?? (r.taughtManual ?? '')}" placeholder="≈${r.taughtCalc ?? ''}"></label>
+      <div class="sub"><label>Прочитано часов: <input class="inp" type="number" min="0" max="${r.hoursYear}" name="tg_${r.rowId}" value="${a.taught ?? (r.taughtManual ?? '')}" placeholder="≈${r.taughtCalc ?? ''}"></label>${r.taughtCalc != null ? ` <span class="muted" style="font-size:13px">по расписанию ≈ ${Math.round(r.taughtCalc)} ч — впишите, только если не так</span>` : ''}
         <span class="hrs" ${w === 'hours' ? '' : 'hidden'}>Часов в год на самом деле: <input class="inp" type="number" min="0" name="h_${r.rowId}" value="${a.hours || ''}"></span></div>
       <input class="inp note" name="n_${r.rowId}" value="${esc(a.note || '')}" placeholder="Пояснение (с кем делите, что не так…)" ${w === 'shared' || w === 'other' || w === 'not-mine' ? '' : 'hidden'} style="margin-top:6px">
       <div class="opts"><label><input type="checkbox" name="sg_${r.rowId}" ${a.subgroups ? 'checked' : ''}> группа делится на подгруппы</label></div>
@@ -113,7 +113,7 @@ function render() {
     </div>`; }).join('') : '<p class="muted">В Kundoluk за вами нет нагрузки. Если вы ведёте предметы — добавьте их в п. 3.</p>'}</div>`;
   // 3. нет в нагрузке
   h += `<div class="sec"><h2>3. Чего нет в нагрузке</h2>
-    ${S.fromSchedule.length ? `<p class="hint">По расписанию вы ведёте это, а в нагрузке Kundoluk — нет. Отметьте, если так и есть:</p>${S.fromSchedule.map((x, i) => `<div class="opts"><label><input type="checkbox" name="fs" value="${i}" checked> ${esc(x.group)} · ${esc(x.subject)}</label> <input class="inp" type="number" name="fsh${i}" placeholder="ч в год" style="width:100px"></div>`).join('')}` : ''}
+    ${S.fromSchedule.length ? `<p class="hint">По расписанию вы ведёте это, а в нагрузке Kundoluk — нет. Отметьте, если так и есть:</p>${S.fromSchedule.map((x, i) => `<div class="opts"><label><input type="checkbox" name="fs" value="${i}" checked> ${esc(x.group)} · ${esc(x.subject)}${x.hours ? ` <span class="muted">(по бумажному расписанию ${x.hours} ч)</span>` : ''}</label> <input class="inp" type="number" name="fsh${i}" placeholder="ч в год" style="width:100px"></div>`).join('')}` : ''}
     ${S.vacancies.length ? `<p class="hint" style="margin-top:10px">Предметы без преподавателя (вакансия). Отметьте, если их ведёте вы:</p><input class="inp" id="vq" placeholder="Поиск: группа или предмет"><div id="vac" style="max-height:220px;overflow:auto;margin-top:6px">${S.vacancies.map((v) => `<label class="vac" style="display:flex;gap:6px;padding:3px 0"><input type="checkbox" name="vac" value="${v.rowId}" ${(A.vacancies || []).includes(v.rowId) ? 'checked' : ''}> ${esc(v.group)} · ${esc(v.subject)} <span class="muted">${v.hoursYear} ч</span></label>`).join('')}</div>` : ''}
     <p class="hint" style="margin-top:10px">Другое, чего нет нигде:</p><div id="miss"></div><button class="btn sm" type="button" id="addMiss">+ добавить группу и предмет</button></div>`;
   // 4. кабинет, замены
@@ -124,7 +124,7 @@ function render() {
   $('#app').innerHTML = h;
   const missRow = (m = {}) => { const div = document.createElement('div'); div.className = 'sub mrow'; div.innerHTML = `<select class="inp" name="mg"><option value="">Группа…</option>${S.groups.map((g) => `<option value="${g.id}" ${m.groupId === g.id ? 'selected' : ''}>${esc(g.code)}</option>`).join('')}</select><input class="inp" name="ms" list="sl" placeholder="Предмет" value="${esc(m.subject || '')}"><input class="inp" type="number" name="mh" placeholder="ч в год" value="${m.hours || ''}">`; $('#miss').appendChild(div); };
   if (!$('#sl')) { const dl = document.createElement('datalist'); dl.id = 'sl'; dl.innerHTML = S.subjects.map((x) => `<option value="${esc(x)}">`).join(''); document.body.appendChild(dl); }
-  (A.missing || []).filter((m) => !m.fromSchedule).forEach(missRow);
+  (A.missing || []).filter((m) => !m.fromSchedule && !m.fromArchive).forEach(missRow);
   $('#addMiss').onclick = () => missRow();
   document.addEventListener('change', (e) => {
     const n = e.target.name || '';

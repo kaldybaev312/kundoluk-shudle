@@ -195,6 +195,8 @@ api.post('/archive/rematch', h(() => svc.archiveRematch()));
 api.post('/archive/replace-teacher', h((req) => svc.archiveReplaceTeacher(req.body || {})));
 api.post('/archive/delete', h((req) => svc.archiveDeleteWeeks((req.body || {}).weeks || [])));
 api.get('/archive/suggest', h(() => svc.archiveSuggest()));
+api.post('/archive/fill-surveys', h((req) => svc.archiveFillSurveys(req.body || {})));
+api.post('/archive/weeks/:w/to-draft', h((req) => svc.archiveToDraft(req.params.w, (req.body || {}).target, req.body || {})));
 api.post('/archive/suggest', h((req) => svc.archiveApplySuggest((req.body || {}).ids || [])));
 // ---------- отчёты преподавателей ----------
 const dateQ = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? v : undefined);
