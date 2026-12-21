@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import { parseWorkbook } from './lib/parser.js';
 import { ScheduleService } from './lib/service.js';
 import { FileStore, MongoStore } from './lib/stores-node.js';
+import { buildTeacherReport } from './lib/report-xlsx.js';
 import { buildWorkbook } from './lib/export-xlsx.js';
 import { weekIdOf } from './lib/util.js';
 import { createRelay } from './lib/relay.js';
@@ -30,7 +31,7 @@ const svc = new ScheduleService(store);
 const app = express();
 const jsonBody = express.json({ limit: '20mb' });
 app.use((req, res, next) => (req.path.startsWith('/api/relay/') ? next() : jsonBody(req, res, next)));
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 10 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024, files: 10 } });
 
 // ---------- доступ ----------
 const SECRET = env.ADMIN_PASSWORD || '';
@@ -173,6 +174,47 @@ api.get('/weeks/:w/export.xlsx', async (req, res) => {
 });
 
 api.get('/load', h((req) => svc.loadReport(req.query.week || weekIdOf(new Date()))));
+// ---------- архив ----------
+api.get('/archive', h(() => svc.archiveList()));
+api.get('/archive/unmatched', h(() => svc.archiveUnmatched()));
+api.get('/archive/weeks/:w', h((req) => svc.archiveWeek(req.params.w)));
+api.post('/archive/import', h((req) => svc.archiveImport(req.body || {})));
+// файл архива: JSON «schedule-paper/1» или Excel (лист «Все занятия» — Дата, Группа, Предмет, Преподаватель, Часы…)
+api.post('/archive/import-file', upload.single('file'), h(async (req) => {
+  const f = req.file; if (!f) { const e = new Error('Нет файла'); e.status = 400; throw e; }
+  const mode = req.body && req.body.mode === 'missing' ? 'missing' : 'replace';
+  if (/\.json$/i.test(f.originalname) || f.buffer[0] === 0x7b) return svc.archiveImport({ format: 'paper', data: JSON.parse(f.buffer.toString('utf8')), mode });
+  const wb = XLSX.read(f.buffer, { type: 'buffer', cellDates: true });
+  const pick = wb.SheetNames.find((n) => /все занятия/i.test(n)) || wb.SheetNames.find((n) => { const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, range: 0 })[0] || []; return r.some((c) => /^дата/i.test(String(c))) && r.some((c) => /^группа/i.test(String(c))); });
+  if (!pick) { const e = new Error('В Excel не найден лист с колонками «Дата», «Группа», «Предмет», «Преподаватель»'); e.status = 400; throw e; }
+  return svc.archiveImport({ format: 'rows', data: XLSX.utils.sheet_to_json(wb.Sheets[pick], { header: 1, raw: true, defval: null }), mode });
+}));
+api.post('/archive/weeks/:w/edit', h((req) => svc.archiveEdit(req.params.w, req.body || {})));
+api.post('/archive/map', h((req) => svc.archiveMap(req.body || {})));
+api.post('/archive/rematch', h(() => svc.archiveRematch()));
+api.post('/archive/replace-teacher', h((req) => svc.archiveReplaceTeacher(req.body || {})));
+api.post('/archive/delete', h((req) => svc.archiveDeleteWeeks((req.body || {}).weeks || [])));
+api.get('/archive/suggest', h(() => svc.archiveSuggest()));
+api.post('/archive/suggest', h((req) => svc.archiveApplySuggest((req.body || {}).ids || [])));
+// ---------- отчёты преподавателей ----------
+const dateQ = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? v : undefined);
+api.get('/reports/teachers', h((req) => svc.teachersSummary({ from: dateQ(req.query.from), to: dateQ(req.query.to) })));
+api.get('/reports/teacher/:id', h((req) => svc.teacherLessons(req.params.id, { from: dateQ(req.query.from), to: dateQ(req.query.to) })));
+api.get('/reports/teachers.xlsx', async (req, res) => {
+  try {
+    const from = dateQ(req.query.from), to = dateQ(req.query.to);
+    const ids = req.query.teacher ? [String(req.query.teacher)] : (await svc.teachersSummary({ from, to })).map((x) => x.teacherId);
+    const reports = [];
+    for (const id of ids) { const r = await svc.teacherLessons(id, { from, to }); if (r.rows.length) reports.push(r); }
+    const wb = await buildTeacherReport(ExcelJS, reports, { from, to });
+    const name = reports.length === 1 ? `Часы_${reports[0].teacher.short}.xlsx` : `Часы_преподавателей${from ? '_' + from : ''}${to ? '_' + to : ''}.xlsx`;
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
+    await wb.xlsx.write(res); res.end();
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+// завуч исправляет анкету преподавателя (та же форма, отметка «исправлено завучем»)
+api.post('/survey-admin/edit/:token', h((req) => svc.surveySubmit(req.params.token, req.body || {}, { byAdmin: true })));
 api.put('/load', h((req) => svc.saveLoad(req.body.rows || [])));
 api.post('/load/derive', h((req) => svc.deriveLoad(req.body.weekId, req.body.groupIds)));
 

@@ -63,6 +63,26 @@ export class HttpApi {
   pl3Send(w) { return this._r('POST', `/api/pl3/send/${w}`); }
   pl3StaffDay(date) { return this._r('GET', '/api/pl3/staff-day' + (date ? '?date=' + date : '')); }
   surveyCommon(o) { return this._r('POST', '/api/survey-admin/common', o || {}); }
+  // ---------- архив и отчёты ----------
+  archive() { return this._r('GET', '/api/archive'); }
+  archiveUnmatched() { return this._r('GET', '/api/archive/unmatched'); }
+  archiveWeek(w) { return this._r('GET', `/api/archive/weeks/${w}`); }
+  archiveImport(o) { return this._r('POST', '/api/archive/import', o); }
+  archiveImportFile(file, mode) { const fd = new FormData(); fd.append('file', file, file.name); fd.append('mode', mode || 'replace'); return this._r('POST', '/api/archive/import-file', fd); }
+  archiveEdit(w, o) { return this._r('POST', `/api/archive/weeks/${w}/edit`, o); }
+  archiveMap(o) { return this._r('POST', '/api/archive/map', o); }
+  archiveRematch() { return this._r('POST', '/api/archive/rematch', {}); }
+  archiveReplaceTeacher(o) { return this._r('POST', '/api/archive/replace-teacher', o); }
+  archiveDelete(weeks) { return this._r('POST', '/api/archive/delete', { weeks }); }
+  archiveSuggest() { return this._r('GET', '/api/archive/suggest'); }
+  archiveApplySuggest(ids) { return this._r('POST', '/api/archive/suggest', { ids }); }
+  reportTeachers(from, to) { return this._r('GET', `/api/reports/teachers?from=${from || ''}&to=${to || ''}`); }
+  reportTeacher(id, from, to) { return this._r('GET', `/api/reports/teacher/${encodeURIComponent(id)}?from=${from || ''}&to=${to || ''}`); }
+  async reportXlsx(id, from, to, name) {
+    const res = await this._r('GET', `/api/reports/teachers.xlsx?from=${from || ''}&to=${to || ''}${id ? '&teacher=' + encodeURIComponent(id) : ''}`, null, true);
+    return { blob: await res.blob(), name: name || 'Часы_преподавателей.xlsx' };
+  }
+  surveyAdminEdit(token, body) { return this._r('POST', `/api/survey-admin/edit/${token}`, body); }
   attention(w) { return this._r('GET', `/api/weeks/${w}/attention`); }
   journal() { return this._r('GET', '/api/journal'); }
   deleteGroups(ids) { return this._r('POST', '/api/groups/delete', { ids }); }

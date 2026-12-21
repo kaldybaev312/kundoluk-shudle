@@ -9,6 +9,7 @@ import { groupInfo } from '../lib/groupinfo.js';
 import { weekPlan, groupCourse, dayHoursOf, COURSE_NAMES, PRESETS, periodLabel } from '../lib/calendar.js';
 import { KD, syncFromKundoluk } from './kundoluk.js';
 import { pushReady, pushSchedule } from './kundoluk-push.js';
+import { createArchiveUI } from './archive-ui.js';
 
 let api;
 const S = {
@@ -178,6 +179,8 @@ async function loadWeek() {
   render();
 }
 async function loadPub(v) { S.pub = S.week.published ? await api.getVersion(S.weekId, v || S.pubVersion) : null; }
+let AR = null;
+const ar = () => AR || (AR = createArchiveUI({ S, api, $, $$, toast, act, busy, openModal, closeModal, download, render, plural, refreshDir }));
 async function refreshDir() { const b = await api.bootstrap(); S.boot = b; S.dir = b.dir; S.settings = b.settings; }
 
 function loginModal() {
@@ -194,6 +197,7 @@ function render() {
   else if (S.tab === 'load') m.innerHTML = renderLoad();
   else if (S.tab === 'dir') m.innerHTML = renderDir();
   else if (S.tab === 'import') m.innerHTML = renderImport();
+  else if (S.tab === 'archive') m.innerHTML = ar().renderArchive();
   renderDrawer();
   if (S.flash.size) {
     const first = $$('.lesson.flash')[0] || $$('.chip.flash')[0];
@@ -218,6 +222,7 @@ function renderTop() {
     ['draft', 'Черновик', cs.error ? `<span class="badge err">${cs.error}</span>` : cs.warn ? `<span class="badge warn">${cs.warn}</span>` : ''],
     ['published', 'Опубликовано', w.published ? `<span class="badge ok">v${w.published.version}</span>` : ''],
     ['load', 'Нагрузка', ''],
+    ['archive', 'Архив и отчёты', ''],
     ['dir', 'Справочники', ''],
     ['import', 'Импорт Excel', ''],
   ];
@@ -560,7 +565,7 @@ function renderDrawer() {
     const areas = [...new Set(at.items.map((x) => x.area))];
     dr.innerHTML = `<div class="hd"><h3>Что требует внимания</h3><button class="btn ghost" data-act="conflicts">✕</button></div>
       <div class="filters"><button class="btn sm primary">Внимание <span class="badge">${at.items.length}</span></button><button class="btn sm" data-act="drawer-mode" data-v="conf">Конфликты уроков <span class="badge ${S.week.conflictSummary.error ? 'err' : ''}">${S.week.conflicts.length}</span></button></div>
-      <div class="bd">${at.items.length ? areas.map((a) => `<div class="att-area">${esc(a)}</div>` + at.items.filter((x) => x.area === a).map((x) => `<div class="citem"><span class="sev ${SEV[x.sev]}"></span><div style="flex:1">${esc(x.text)}</div>${x.action ? `<button class="btn sm" data-act="${x.action.act}" ${x.action.dir ? `data-dir="${x.action.dir}"` : ''} ${x.action.tab ? `data-v="${x.action.tab}"` : ''}>${{ 'goto-dir': 'Открыть', 'goto-load': 'К нагрузке', 'gen-open': 'Составить', conflicts: 'Показать' }[x.action.act] || '→'}</button>` : ''}</div>`).join('')).join('') : '<div class="note ok">Всё в порядке 👍</div>'}</div>`;
+      <div class="bd">${at.items.length ? areas.map((a) => `<div class="att-area">${esc(a)}</div>` + at.items.filter((x) => x.area === a).map((x) => `<div class="citem"><span class="sev ${SEV[x.sev]}"></span><div style="flex:1">${esc(x.text)}</div>${x.action ? `<button class="btn sm" data-act="${x.action.act}" ${x.action.dir ? `data-dir="${x.action.dir}"` : ''} ${x.action.tab ? `data-v="${x.action.tab}"` : ''}>${{ 'goto-dir': 'Открыть', 'goto-load': 'К нагрузке', 'gen-open': 'Составить', conflicts: 'Показать', tab: 'Открыть' }[x.action.act] || '→'}</button>` : ''}</div>`).join('')).join('') : '<div class="note ok">Всё в порядке 👍</div>'}</div>`;
     return;
   }
   const cs = S.week.conflicts;
@@ -1003,6 +1008,7 @@ function openTeacherCard(id) {
     <div class="field"><label>Явка — когда может вести</label>
     ${DAYS.map((d, i) => { const a = availOf({ avail: t.avail }, i); const m = !a ? 'all' : a === 'off' ? 'off' : 'time'; return `<div class="row3" style="align-items:center;margin-bottom:4px"><b>${d}</b><select class="inp" name="av-m${i}"><option value="all" ${m === 'all' ? 'selected' : ''}>весь день</option><option value="time" ${m === 'time' ? 'selected' : ''}>в часы…</option><option value="off" ${m === 'off' ? 'selected' : ''}>не приходит</option></select><span><input class="inp" type="time" name="av-f${i}" value="${a && a.from ? a.from : ''}" style="width:96px"> – <input class="inp" type="time" name="av-t${i}" value="${a && a.to ? a.to : ''}" style="width:96px"></span></div>`; }).join('')}</div>
     ${rows.length ? `<div class="field"><label>Нагрузка на эту неделю</label><table class="tlist"><thead><tr><th>Группа</th><th>Предмет</th><th>Нужно</th><th>Стоит</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc((gm.get(r.groupId) || {}).code || '')}</td><td>${esc(r.subject)}</td><td>${r.weekPairs}</td><td class="${r.scheduled < r.weekPairs ? 'st-under' : r.scheduled > r.weekPairs ? 'st-over' : 'st-ok'}">${r.scheduled}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${t.surveyToken ? (() => { const x = ((S.survey && S.survey.links) || []).find((y) => y.teacherId === t.id) || {}; return `<div class="field"><label>Анкета</label><div class="cl-row">${x.submittedAt ? `<span class="badge ok">ответил ${new Date(x.submittedAt).toLocaleDateString('ru')}</span>` : '<span class="badge">не отвечал</span>'}${x.editedByAdminAt ? ` <span class="badge acc">исправлено завучем ${new Date(x.editedByAdminAt).toLocaleDateString('ru')}</span>` : ''}<a class="btn sm" href="/s/${t.surveyToken}?by=admin" target="_blank" rel="noopener">✎ Открыть и исправить анкету</a><button class="btn sm ghost" data-act="ar-goto-rep" data-id="${t.id}">Отчёт по часам</button></div><div class="hint">Откроется та же анкета, что видит преподаватель, с его ответами. Сохранится с отметкой «исправлено завучем».</div></div>`; })() : ''}
   </div><div class="ft"><button class="btn" data-act="absence" data-t="${t.id}">⇄ Отсутствует…</button><div class="spacer"></div><button class="btn" data-act="close">Отмена</button><button class="btn primary" data-act="tcard-save" data-id="${t.id}">Сохранить</button></div>`, 'wide');
 }
 
@@ -1133,7 +1139,7 @@ function renderSurvey() {
   html += `<div class="card" style="margin-top:12px"><div class="hd"><h3>Ссылки (${sv.links.length})</h3><div class="spacer"></div><button class="btn sm" data-act="sv-copy-all" data-only="">Скопировать все</button><button class="btn sm" data-act="sv-copy-all" data-only="1">Скопировать для не ответивших</button></div>
     <table class="tlist"><thead><tr><th>Преподаватель</th><th>Строк нагрузки</th><th>Статус</th><th>Ссылка</th></tr></thead><tbody>
     ${sv.links.map((x) => `<tr><td><b>${esc(x.short)}</b> <span class="muted">${esc(x.full)}</span></td><td>${x.rows}</td><td>${x.submittedAt ? `<span class="st-ok">ответил ${new Date(x.submittedAt).toLocaleDateString('ru')}</span>${x.review ? ` · <span class="st-under">${x.review} на проверку</span>` : ''}` : x.openedAt ? '<span class="st-under">открыл</span>' : '<span class="muted">не открывал</span>'}</td>
-      <td class="nowrap"><button class="btn sm ghost" data-act="sv-copy" data-u="${surveyUrl(x.token)}">📋 Копировать</button> <a class="btn sm ghost" href="${surveyUrl(x.token)}" target="_blank">Открыть</a> <a class="btn sm ghost" target="_blank" href="https://wa.me/?text=${encodeURIComponent(`${x.full || x.short}, заполните, пожалуйста, анкету для расписания (3–5 минут): ${surveyUrl(x.token)}`)}">WhatsApp</a></td></tr>`).join('')}
+      <td class="nowrap"><button class="btn sm ghost" data-act="sv-copy" data-u="${surveyUrl(x.token)}">📋 Копировать</button> <a class="btn sm ghost" href="${surveyUrl(x.token)}?by=admin" target="_blank" title="Открыть с ответами преподавателя и исправить">✎ Исправить</a> <a class="btn sm ghost" target="_blank" href="https://wa.me/?text=${encodeURIComponent(`${x.full || x.short}, заполните, пожалуйста, анкету для расписания (3–5 минут): ${surveyUrl(x.token)}`)}">WhatsApp</a></td></tr>`).join('')}
     </tbody></table></div>`;
   return html;
 }
@@ -1457,6 +1463,7 @@ function bindEvents() {
       return;
     }
     const a = el.dataset.act, v = el.dataset.v;
+    if (a && a.startsWith('ar-') && (await ar().onAct(a, el))) return;
     switch (a) {
       case 'bg': if (e.target === el) closeModal(); break;
       case 'close': closeModal(); break;
@@ -1729,6 +1736,7 @@ function bindEvents() {
 
   document.addEventListener('change', async (e) => {
     const el = e.target;
+    if ((el.id === 'ar-file' || (el.dataset.act || '').startsWith('ar-')) && (await ar().onChange(el))) return;
     if (el.id === 'fileInp') return handleFiles(el.files);
     if (el.id === 'weekDate' && el.value) { S.weekId = isoDate(mondayOf(parseIso(el.value))); await loadWeek(); return; }
     if (el.id === 'restoreFile' && el.files[0]) { const d = JSON.parse(await el.files[0].text()); if (await ask('Восстановить данные из файла? Текущие будут перезаписаны.')) { await act(() => api.restore(d), 'Восстановлено'); S.weekId = null; await boot(); } return; }
@@ -1754,6 +1762,7 @@ function bindEvents() {
 
   let st;
   document.addEventListener('input', (e) => {
+    if (ar().onInput(e.target)) return;
     if (e.target.dataset.act === 'gr-q' || e.target.dataset.act === 't-q') { const k = e.target.dataset.act === 'gr-q' ? 'grQ' : 'tQ', a0 = e.target.dataset.act; clearTimeout(st); const pos = e.target.selectionStart; st = setTimeout(() => { S[k] = e.target.value; render(); const x = $(`[data-act=${a0}]`); if (x) { x.focus(); x.setSelectionRange(pos, pos); } }, 250); }
     if (e.target.dataset.act === 'one-sel') { S.oneG = e.target.value; render(); return; }
     if (e.target.dataset.act === 'search') { clearTimeout(st); const pos = e.target.selectionStart; st = setTimeout(() => { S.search = e.target.value; render(); const s = $('[data-act=search]'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }

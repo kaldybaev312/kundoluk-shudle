@@ -208,6 +208,17 @@ export const kdApi = {
   teachers: () => KD.api('/adminschedule/teachersListForSchedule', 1),
   rooms: () => KD.api('/room/GetSchoolRoomList', null, 'GET'),
   eduProcess: (year) => KD.api(`/unischedule/getunieduprocessscheduledatagridlistpaged?educationYear=${year}`, { requireTotalCount: true, requireGroupCount: false }),
+  // Все уроки недели по преподавателям (как в «Журнал → Расписание»): фильтр selectedDate — любой день недели
+  async weekSchedule(day) {
+    const r = await KD.api('/journal/GetStaffJournalScheduleWeekly', { take: 1000, skip: 0, sort: [{ selector: 'staffName', desc: false }], filter: ['selectedDate', '=', day] });
+    const list = Array.isArray(r) ? r : (r && r.data) || [];
+    const rows = [];
+    for (const st of list) {
+      const det = st && st.scheduleDetails; if (!det || typeof det !== 'object') continue;
+      for (const slots of Object.values(det)) for (const x of Array.isArray(slots) ? slots : []) if (x && typeof x === 'object') rows.push({ staffId: st.staffId, staffName: st.staffName, ...x });
+    }
+    return rows;
+  },
   gradeWeeks: (gradeId) => KD.api(`/unischedule/gradeschedulepublishdata?gradeId=${gradeId}`, null, 'GET'),
   async bells() {
     const r = await KD.api('/bell/getbelldatagridlistpaged', { requireTotalCount: true, skip: 0, take: 50, userData: {} });

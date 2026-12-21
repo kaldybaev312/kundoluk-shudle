@@ -1,0 +1,253 @@
+// Вкладка «Архив и отчёты»: как реально прошли занятия, исправления, прочитанные часы, отчёты преподавателей.
+import { DAYS_SHORT, weekLabel, addDays, fmtDM, isoDate, mondayOf, parseIso } from '../lib/util.js';
+import { KD, kdApi } from './kundoluk.js';
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const dmy = (d) => (d ? `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}` : '');
+const MON = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+const SRC = { paper: 'бумага', kundoluk: 'Kundoluk', manual: 'правки' };
+
+export function createArchiveUI(ctx) {
+  const { S, api, $, $$, toast, act, busy, openModal, closeModal, download, render, plural } = ctx;
+  const A = () => (S.ar = S.ar || { tab: 'weeks', filter: {}, rep: {} });
+  const G = () => new Map(S.dir.groups.map((g) => [g.id, g]));
+  const T = () => new Map(S.dir.teachers.map((t) => [t.id, t]));
+  const tOpts = (sel, withEmpty = true) => (withEmpty ? '<option value="">— не указан —</option>' : '') + [...S.dir.teachers].sort((a, b) => a.short.localeCompare(b.short, 'ru')).map((t) => `<option value="${t.id}" ${sel === t.id ? 'selected' : ''}>${esc(t.short)}${t.full && t.full !== t.short ? ' — ' + esc(t.full) : ''}</option>`).join('');
+  const gOpts = (sel) => [...S.dir.groups].sort((a, b) => a.code.localeCompare(b.code, 'ru', { numeric: true })).map((g) => `<option value="${g.id}" ${sel === g.id ? 'selected' : ''}>${esc(g.code)}</option>`).join('');
+  const rowsOf = (gid) => ((S.load && S.load.rows) || []).filter((r) => r.groupId === gid);
+
+  async function load(force) {
+    const a = A();
+    if (!a.list || force) a.list = await api.archive();
+    if (a.tab === 'week' && a.weekId && (!a.week || a.week.weekId !== a.weekId || force)) a.week = await api.archiveWeek(a.weekId);
+    if (a.tab === 'fix' && (!a.un || force)) a.un = await api.archiveUnmatched();
+    if (a.tab === 'suggest' && (!a.sug || force)) a.sug = await api.archiveSuggest();
+    if (a.tab === 'report') {
+      if (!a.rep.from && a.list.period) { a.rep.from = a.list.period[0]; a.rep.to = a.list.period[1]; }
+      if (!a.rep.sum || force) a.rep.sum = await api.reportTeachers(a.rep.from, a.rep.to);
+      if (a.rep.id && (!a.rep.one || a.rep.one.teacher.id !== a.rep.id || force)) a.rep.one = await api.reportTeacher(a.rep.id, a.rep.from, a.rep.to);
+    }
+    if (!S.load) S.load = await api.loadReport(S.weekId).catch(() => null);
+  }
+
+  function renderArchive() {
+    const a = A();
+    if (!a.list) { load().then(render); return '<div class="empty-state"><span class="spinner"></span></div>'; }
+    const L = a.list, t = L.total;
+    const tabs = [['weeks', 'Недели'], ['week', a.weekId ? 'Неделя ' + weekLabel(a.weekId) : 'Неделя'], ['fix', `Сопоставить${t.noTeacher + t.noRow ? ` <span class="badge warn">${t.noTeacher + t.noRow}</span>` : ''}`], ['suggest', 'Настройки из архива'], ['report', 'Отчёты преподавателей']];
+    let h = `<div class="card ar-head"><div class="bd">
+      <div class="ar-kpis"><div><b>${L.weeks.length}</b><span>недель</span></div><div><b>${t.lessons}</b><span>занятий</span></div><div><b>${t.hours}</b><span>часов</span></div>
+      <div class="${t.noTeacher ? 'warn' : ''}"><b>${t.noTeacher}</b><span>без преподавателя</span></div><div class="${t.noRow ? 'warn' : ''}"><b>${t.noRow}</b><span>не связано с нагрузкой</span></div></div>
+      <div class="ar-actions">
+        <label class="btn primary">⬆ Загрузить файл (JSON или Excel)<input type="file" id="ar-file" accept=".json,.xlsx,.xls" hidden></label>
+        <button class="btn" data-act="ar-kd">⇩ Из Kundoluk по неделям…</button>
+        <label class="check"><input type="checkbox" data-act="ar-taught" ${L.asTaught ? 'checked' : ''}> Прочитанные часы — по архиву</label>
+      </div>
+      <p class="hint" style="margin:6px 0 0">${L.period ? `Период: ${dmy(L.period[0])} – ${dmy(L.period[1])}. ` : ''}Архив — как занятия прошли на самом деле (бумажное расписание, правки). ${L.asTaught ? `<b>Прочитанные часы</b> считаются по архиву до ${L.weeks.length ? dmy(addDays(L.weeks[L.weeks.length - 1].weekId, 5)) : '—'}, дальше — по опубликованным неделям. Ручная отметка «прочитано» новее архива важнее.` : 'Прочитанные часы по архиву сейчас не считаются.'}</p>
+    </div></div>
+    <div class="seg sub2">${tabs.map(([k, n]) => `<button class="${a.tab === k ? 'on' : ''}" data-act="ar-tab" data-v="${k}" ${k === 'week' && !a.weekId ? 'disabled' : ''}>${n}</button>`).join('')}</div>`;
+    if (!L.weeks.length && a.tab !== 'report') return h + `<div class="empty-state"><h2>Архив пуст</h2><p>Загрузите файл бумажного расписания (<code>raspisanie.json</code> или Excel с листом «Все занятия») или загрузите недели из Kundoluk.</p></div>`;
+    if (a.tab === 'weeks') h += renderWeeks();
+    else if (a.tab === 'week') h += a.week ? renderWeek() : '<div class="empty-state"><span class="spinner"></span></div>';
+    else if (a.tab === 'fix') h += a.un ? renderFix() : '<div class="empty-state"><span class="spinner"></span></div>';
+    else if (a.tab === 'suggest') h += a.sug ? renderSuggest() : '<div class="empty-state"><span class="spinner"></span></div>';
+    else if (a.tab === 'report') h += a.rep.sum ? renderReport() : '<div class="empty-state"><span class="spinner"></span></div>';
+    return h;
+  }
+
+  function renderWeeks() {
+    const L = A().list;
+    return `<div class="card"><div class="hd"><h3>Недели архива</h3><div class="spacer"></div><button class="btn sm danger" data-act="ar-del-sel">Удалить отмеченные</button></div>
+      <table class="tlist hover"><thead><tr><th></th><th>Неделя</th><th>Источник</th><th>Занятий</th><th>Часов</th><th>Без преподавателя</th><th>Не связано с нагрузкой</th><th></th></tr></thead><tbody>
+      ${L.weeks.map((w) => `<tr><td><input type="checkbox" data-arsel="${w.weekId}"></td><td><a href="#" data-act="ar-open" data-v="${w.weekId}"><b>${esc(weekLabel(w.weekId))}</b></a></td>
+        <td>${(w.src || []).map((s) => `<span class="badge">${SRC[s] || s}</span>`).join(' ')}${w.edited ? ' <span class="badge acc">исправлено</span>' : ''}</td>
+        <td>${w.lessons}</td><td>${w.hours}</td><td class="${w.noTeacher ? 'st-under' : ''}">${w.noTeacher || '—'}</td><td class="${w.noRow ? 'st-under' : ''}">${w.noRow || '—'}</td>
+        <td><button class="btn sm" data-act="ar-open" data-v="${w.weekId}">Открыть</button></td></tr>`).join('')}</tbody></table></div>`;
+  }
+
+  function renderWeek() {
+    const a = A(), w = a.week, f = a.filter, gm = G(), tm = T();
+    let ls = w.lessons.filter((l) => !l.jointOf);
+    if (f.group) ls = ls.filter((l) => l.groupId === f.group || w.lessons.some((x) => x.jointOf === l.id && x.groupId === f.group));
+    if (f.teacher) ls = ls.filter((l) => (f.teacher.startsWith('raw:') ? !l.teacherIds.length && l.teacher === f.teacher.slice(4) : l.teacherIds.includes(f.teacher)));
+    if (f.bad) ls = ls.filter((l) => !l.teacherIds.length || !l.loadRowId || !l.groupId);
+    const byDate = new Map();
+    for (const l of ls) { if (!byDate.has(l.date)) byDate.set(l.date, []); byDate.get(l.date).push(l); }
+    const ws = A().list.weeks.map((x) => x.weekId), i = ws.indexOf(w.weekId);
+    let h = `<div class="ar-bar"><button class="btn" data-act="ar-open" data-v="${ws[i - 1] || ''}" ${i > 0 ? '' : 'disabled'}>‹</button><b>${esc(weekLabel(w.weekId))}</b><button class="btn" data-act="ar-open" data-v="${ws[i + 1] || ''}" ${i >= 0 && i < ws.length - 1 ? '' : 'disabled'}>›</button>
+      <select class="inp" data-act="ar-f" data-k="group"><option value="">Все группы</option>${gOpts(f.group)}</select>
+      <select class="inp" data-act="ar-f" data-k="teacher"><option value="">Все преподаватели</option>${tOpts(f.teacher, false)}</select>
+      <label class="check"><input type="checkbox" data-act="ar-f" data-k="bad" ${f.bad ? 'checked' : ''}> только с ошибками</label><div class="spacer"></div>
+      <button class="btn primary sm" data-act="ar-add">+ Занятие</button></div>`;
+    if (!ls.length) return h + '<div class="empty-state"><p>Нет занятий по фильтру</p></div>';
+    h += '<div class="card"><table class="tlist hover ar-table"><thead><tr><th>Пара</th><th>Группа</th><th>Предмет</th><th>Преподаватель</th><th>Часы</th><th>Примечание</th><th></th></tr></thead><tbody>';
+    for (const [d, list] of [...byDate].sort()) {
+      h += `<tr class="ar-day"><td colspan="7">${DAYS_SHORT[(parseIso(d).getDay() + 6) % 7]}, ${dmy(d)} <span class="muted">· ${plural(list.length, 'занятие', 'занятия', 'занятий')}</span> <button class="btn sm ghost" data-act="ar-add" data-date="${d}">+ занятие</button></td></tr>`;
+      for (const l of list.sort((x, y) => String((gm.get(x.groupId) || {}).code || x.group).localeCompare(String((gm.get(y.groupId) || {}).code || y.group), 'ru', { numeric: true }) || x.pair - y.pair)) {
+        const joint = w.lessons.find((x) => x.jointOf === l.id);
+        const tn = l.teacherIds.length ? l.teacherIds.map((x) => (tm.get(x) || {}).short).join(', ') : `<span class="st-over" title="Не найден в справочнике">⚠ ${esc(l.teacher || 'не указан')}</span>`;
+        h += `<tr class="${l.cancelled ? 'muted' : ''}" data-act="ar-edit" data-id="${l.id}" style="cursor:pointer"><td>${l.pair || ''}</td><td><b>${esc((gm.get(l.groupId) || {}).code || l.group)}</b>${joint ? ` <span class="muted">+ ${esc((gm.get(joint.groupId) || {}).code || joint.group)}</span>` : ''}</td>
+          <td>${esc(l.subjectFull || l.subject)}${l.loadRowId ? '' : ' <span class="badge warn" title="Не связано со строкой нагрузки — часы не засчитаются">нет в нагрузке</span>'}${l.subjectPaper && l.subjectPaper !== l.subjectFull ? ` <span class="muted">(${esc(l.subjectPaper)})</span>` : ''}</td>
+          <td>${tn}</td><td>${l.cancelled ? '<s>' + l.hours + '</s>' : l.hours}</td><td class="hint">${esc([l.cancelled ? 'не проведено' : '', l.note, l.edited ? 'исправлено' : ''].filter(Boolean).join(' · '))}</td><td><button class="btn sm ghost" data-act="ar-edit" data-id="${l.id}">✎</button></td></tr>`;
+      }
+    }
+    return h + '</tbody></table></div>';
+  }
+
+  function openEdit(id, date) {
+    const a = A(), w = a.week;
+    const l = id ? w.lessons.find((x) => x.id === id) : { id: '', date: date || w.weekId, pair: 1, groupId: a.filter.group || '', teacherIds: a.filter.teacher && !a.filter.teacher.startsWith('raw:') ? [a.filter.teacher] : [], hours: 2, loadRowId: '', subject: '' };
+    const days = [0, 1, 2, 3, 4, 5].map((i) => addDays(w.weekId, i));
+    const rows = rowsOf(l.groupId);
+    openModal(`<div class="hd"><h3>${id ? 'Занятие архива' : 'Новое занятие'}</h3></div><div class="bd" id="ar-ed">
+      <div class="row3"><div class="field"><label>Дата</label><select class="inp" name="date">${days.map((d) => `<option value="${d}" ${d === l.date ? 'selected' : ''}>${DAYS_SHORT[(parseIso(d).getDay() + 6) % 7]} ${fmtDM(d)}</option>`).join('')}</select></div>
+        <div class="field"><label>Пара (по счёту)</label><input class="inp" type="number" min="0" max="8" name="pair" value="${l.pair || ''}"></div>
+        <div class="field"><label>Часы</label><select class="inp" name="hours">${[1, 2, 4, 6, 7].map((n) => `<option ${+l.hours === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div></div>
+      <div class="field"><label>Группа</label><select class="inp" name="groupId" data-act="ar-ed-g"><option value="">—</option>${gOpts(l.groupId)}</select>${!l.groupId && l.group ? `<div class="hint">В файле: «${esc(l.group)}»</div>` : ''}</div>
+      <div class="field"><label>Предмет (строка нагрузки)</label><select class="inp" name="loadRowId"><option value="">— не связано с нагрузкой —</option>${rows.map((r) => `<option value="${r.id}" ${r.id === l.loadRowId ? 'selected' : ''}>${esc(r.subjectFull || r.subject)}${r.subgroup ? ` (${r.subgroup} п/г)` : ''} · ${esc((r.teacherIds || []).map((x) => (T().get(x) || {}).short).join(', ') || 'вакансия')}</option>`).join('')}</select>
+        ${l.subjectFull ? `<div class="hint">В файле: «${esc(l.subjectFull)}»${l.subjectPaper && l.subjectPaper !== l.subjectFull ? `, на бумаге «${esc(l.subjectPaper)}»` : ''}</div>` : ''}<input class="inp" name="subject" placeholder="или название, если строки нет" value="${esc(l.loadRowId ? '' : l.subjectFull || l.subject || '')}" style="margin-top:4px"></div>
+      <div class="field"><label>Преподаватель</label><select class="inp" name="teacher">${tOpts(l.teacherIds[0])}</select>${!l.teacherIds.length && l.teacher ? `<div class="hint">В файле: «${esc(l.teacher)}» — не найден. Чтобы исправить сразу во всех неделях, используйте «Сопоставить».</div>` : ''}</div>
+      <label class="check"><input type="checkbox" name="cancelled" ${l.cancelled ? 'checked' : ''}> Не проведено (часы не засчитываются)</label>
+    </div><div class="ft">${id ? `<button class="btn danger" data-act="ar-ed-del" data-id="${id}">Удалить</button>` : ''}<div class="spacer"></div><button class="btn" data-act="close">Отмена</button><button class="btn primary" data-act="ar-ed-save" data-id="${id}">Сохранить</button></div>`);
+  }
+
+  function renderFix() {
+    const u = A().un, gm = G();
+    let h = '';
+    h += `<div class="card"><div class="hd"><h3>Преподаватели не найдены в справочнике (${u.teachers.length})</h3></div><div class="bd">
+      <p class="hint" style="margin-top:0">Выберите, кто это — соответствие запомнится и применится ко всем неделям архива (и к будущим загрузкам).</p>
+      ${u.teachers.length ? `<table class="tlist"><thead><tr><th>Как записан</th><th>Занятий</th><th>Часов</th><th>Это</th><th></th></tr></thead><tbody>${u.teachers.map((x, i) => `<tr><td><b>${esc(x.name)}</b></td><td>${x.count}</td><td>${x.hours}</td><td><select class="inp" id="arm-t${i}">${tOpts('')}</select></td><td><button class="btn sm primary" data-act="ar-map-t" data-i="${i}">Сопоставить</button></td></tr>`).join('')}</tbody></table>` : '<div class="note ok">Все преподаватели найдены.</div>'}</div></div>`;
+    h += `<div class="card" style="margin-top:12px"><div class="hd"><h3>Предметы не связаны с нагрузкой (${u.subjects.length})</h3><div class="spacer"></div><button class="btn sm" data-act="ar-rematch">⟳ Пересопоставить всё</button></div><div class="bd">
+      <p class="hint" style="margin-top:0">Часы таких занятий не засчитываются в «прочитано». Укажите строку нагрузки группы. Если её нет — сначала добавьте предмет в нагрузку Kundoluk и загрузите нагрузку заново.</p>
+      ${u.subjects.length ? `<table class="tlist"><thead><tr><th>Группа</th><th>Предмет в архиве</th><th>Часов</th><th>Строка нагрузки</th><th></th></tr></thead><tbody>${u.subjects.slice(0, 300).map((x, i) => { const rs = rowsOf(x.groupId); return `<tr><td>${esc(x.group)}</td><td>${esc(x.subject)}</td><td>${x.hours}</td><td>${rs.length ? `<select class="inp" id="arm-s${i}"><option value="">—</option>${rs.map((r) => `<option value="${r.id}">${esc(r.subjectFull || r.subject)}${r.subgroup ? ` (${r.subgroup} п/г)` : ''}</option>`).join('')}</select>` : '<span class="muted">у группы нет нагрузки</span>'}</td><td>${rs.length ? `<button class="btn sm primary" data-act="ar-map-s" data-i="${i}">Связать</button>` : ''}</td></tr>`; }).join('')}</tbody></table>${u.subjects.length > 300 ? `<p class="hint">Показаны первые 300.</p>` : ''}` : '<div class="note ok">Все предметы связаны с нагрузкой.</div>'}</div></div>`;
+    h += `<div class="card" style="margin-top:12px"><div class="hd"><h3>Заменить преподавателя в архиве</h3></div><div class="bd">
+      <p class="hint" style="margin-top:0">Если на бумаге указан не тот преподаватель: например, с октября предмет в группе вёл другой.</p>
+      <div class="row3"><div class="field"><label>Кто записан</label><select class="inp" id="arr-from">${tOpts('', false)}${u.teachers.map((x) => `<option value="raw:${esc(x.name)}">⚠ ${esc(x.name)}</option>`).join('')}</select></div><div class="field"><label>Кем заменить</label><select class="inp" id="arr-to">${tOpts('', false)}</select></div><div class="field"><label>Только в группе</label><select class="inp" id="arr-g"><option value="">все группы</option>${gOpts('')}</select></div></div>
+      <div class="row3"><div class="field"><label>С даты</label><input class="inp" type="date" id="arr-df"></div><div class="field"><label>По дату</label><input class="inp" type="date" id="arr-dt"></div><div class="field"><label>&nbsp;</label><button class="btn primary" data-act="ar-repl">Заменить</button></div></div></div></div>`;
+    void gm;
+    return h;
+  }
+
+  function renderSuggest() {
+    const s = A().sug;
+    const KIND = { avail: 'Явка', vacancy: 'Вакансия', practice: 'График П/П', info: 'Проверить' };
+    if (!s.items.length) return '<div class="note ok">Архив не подсказывает новых настроек — всё уже учтено.</div>';
+    return `<div class="card"><div class="hd"><h3>Что можно настроить по архиву (${s.items.length})</h3><div class="spacer"></div><button class="btn sm" data-act="ar-sug-all">Отметить все</button><button class="btn sm primary" data-act="ar-sug-apply">Применить отмеченные</button></div><div class="bd">
+      <p class="hint" style="margin-top:0">Программа посмотрела ${plural(s.weeks, 'неделю', 'недели', 'недель')} архива: в какие дни преподаватели реально работают, кто вёл предметы-вакансии, когда у групп была П/П. Отметьте то, что верно, — остальное можно поправить вручную.</p>
+      ${s.items.map((x) => `<label class="sug ${x.kind}"><input type="checkbox" data-sug="${esc(x.id)}" ${x.kind === 'info' ? 'disabled' : ''}><span class="badge">${KIND[x.kind] || x.kind}</span> ${esc(x.text)}</label>`).join('')}</div></div>`;
+  }
+
+  function renderReport() {
+    const r = A().rep;
+    const sum = r.sum;
+    const q = (r.q || '').toLowerCase();
+    const list = sum.filter((x) => !q || x.short.toLowerCase().includes(q) || (x.full || '').toLowerCase().includes(q));
+    let h = `<div class="ar-bar"><span>Период</span><input class="inp" type="date" data-act="ar-rep" data-k="from" value="${r.from || ''}"><span>–</span><input class="inp" type="date" data-act="ar-rep" data-k="to" value="${r.to || ''}">
+      <input class="inp" type="search" placeholder="Поиск преподавателя" data-act="ar-rep-q" value="${esc(r.q || '')}" style="width:200px"><div class="spacer"></div>
+      <button class="btn primary" data-act="ar-xlsx">⬇ Excel: все преподаватели</button></div>
+      <div class="ar-rep"><div class="card ar-list"><table class="tlist hover"><thead><tr><th>Преподаватель</th><th>Часов</th><th>Занятий</th></tr></thead><tbody>
+      ${list.map((x) => `<tr class="${r.id === x.teacherId ? 'sel' : ''}" data-act="ar-rep-open" data-id="${esc(x.teacherId)}" style="cursor:pointer"><td>${x.unmatched ? '⚠ ' : ''}${esc(x.short)}</td><td><b>${x.hours}</b></td><td>${x.lessons}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Нет занятий за период</td></tr>'}
+      </tbody></table></div><div class="ar-detail">${r.one ? renderOne(r.one) : '<div class="empty-state"><p>Выберите преподавателя слева — покажу, что, когда и где он вёл.</p></div>'}</div></div>`;
+    return h;
+  }
+  function renderOne(o) {
+    let h = `<div class="card"><div class="hd"><h3>${esc(o.teacher.full || o.teacher.short)}</h3><div class="spacer"></div><button class="btn sm" data-act="ar-xlsx" data-id="${esc(o.teacher.id)}">⬇ Excel</button><button class="btn sm ghost" data-act="ar-print">🖨 Печать</button></div><div class="bd">
+      <div class="ar-kpis"><div><b>${o.hours}</b><span>часов</span></div><div><b>${o.lessons}</b><span>занятий</span></div><div><b>${o.byGroupSubject.length}</b><span>предметов в группах</span></div></div>
+      <table class="tlist"><thead><tr><th>Группа</th><th>Предмет</th><th>Занятий</th><th>Часов</th><th>Период</th></tr></thead><tbody>${o.byGroupSubject.map((x) => `<tr><td><b>${esc(x.group)}</b></td><td>${esc(x.subject)}</td><td>${x.lessons}</td><td><b>${x.hours}</b></td><td class="hint">${fmtDM(x.first)} – ${fmtDM(x.last)}</td></tr>`).join('')}</tbody></table></div></div>`;
+    h += '<div class="card" style="margin-top:12px"><div class="hd"><h3>По датам</h3></div><table class="tlist ar-dates"><thead><tr><th>Дата</th><th>Пара</th><th>Время</th><th>Группа</th><th>Предмет</th><th>Часы</th><th>Где / примечание</th></tr></thead><tbody>';
+    let mo = '';
+    for (const x of o.rows) {
+      const m = x.date.slice(0, 7);
+      if (m !== mo) { mo = m; const mh = o.byMonth.find((y) => y.month === m); h += `<tr class="ar-day"><td colspan="7">${MON[+m.slice(5) - 1]} ${m.slice(0, 4)} <span class="muted">· ${mh ? mh.hours : 0} ч</span></td></tr>`; }
+      h += `<tr class="${x.cancelled ? 'muted' : ''}"><td class="nowrap">${DAYS_SHORT[x.day] || ''} ${fmtDM(x.date)}</td><td>${x.pair || ''}</td><td class="nowrap">${x.start ? `${x.start}–${x.end || ''}` : ''}</td><td><b>${esc(x.group)}</b>${x.joint ? ` + ${esc(x.joint)}` : ''}</td><td>${esc(x.subject)}</td><td>${x.cancelled ? '<s>' + x.hours + '</s>' : x.hours}</td><td class="hint">${esc([x.room ? 'каб. ' + x.room : '', x.cancelled ? 'не проведено' : '', x.note, x.src === 'published' ? 'по опубликованному' : ''].filter(Boolean).join(' · '))}</td></tr>`;
+    }
+    return h + '</tbody></table></div>';
+  }
+
+  // загрузка из Kundoluk по неделям (через мост, как вход в программу)
+  function openKd() {
+    const L = A().list;
+    const today = isoDate(mondayOf(new Date()));
+    const from = L.period ? L.period[0] : addDays(today, -28);
+    openModal(`<div class="hd"><h3>Расписание из Kundoluk по неделям</h3></div><div class="bd">
+      <p style="margin-top:0">Программа по очереди откроет недели в Kundoluk («Журнал → Расписание» всех преподавателей) и сложит уроки в архив: дата, пара, время, группа, предмет, преподаватель, кабинет.</p>
+      ${KD.alive() ? '' : '<div class="note warn">Сначала войдите в Kundoluk (кнопка «Kundoluk» вверху) — нужен мост.</div>'}
+      <div class="row3"><div class="field"><label>С недели</label><input class="inp" type="date" id="kdw-from" value="${from}"></div><div class="field"><label>По неделю</label><input class="inp" type="date" id="kdw-to" value="${addDays(today, -7)}"></div>
+      <div class="field"><label>Если неделя уже есть</label><select class="inp" id="kdw-mode"><option value="missing">не трогать (только пустые)</option><option value="replace">заменить из Kundoluk</option></select></div></div>
+      <p class="hint">Расписание в Kundoluk за прошлые недели может быть заполнено неточно — поэтому по умолчанию недели из бумажного архива не перезаписываются. Каждую неделю потом можно поправить вручную.</p>
+      <div id="kdw-log"></div></div><div class="ft"><button class="btn" data-act="close">Закрыть</button><button class="btn primary" data-act="ar-kd-run" ${KD.alive() ? '' : 'disabled'}>Загрузить</button></div>`);
+  }
+  async function runKd() {
+    const from = isoDate(mondayOf(parseIso($('#kdw-from').value))), to = isoDate(mondayOf(parseIso($('#kdw-to').value))), mode = $('#kdw-mode').value;
+    const weeks = []; for (let w = from; w <= to; w = addDays(w, 7)) weeks.push(w);
+    if (!weeks.length || weeks.length > 60) return toast('Проверьте даты', 'err');
+    const log = $('#kdw-log'); const btn = $('[data-act=ar-kd-run]'); if (btn) btn.disabled = true;
+    let ok = 0, skip = 0, n = 0;
+    for (const w of weeks) {
+      log.innerHTML = `<div class="hint">Неделя ${esc(weekLabel(w))}… (${weeks.indexOf(w) + 1} из ${weeks.length})</div>`;
+      try {
+        const rows = await kdApi.weekSchedule(w);
+        const r = await api.archiveImport({ format: 'kundoluk', data: rows, weekId: w, mode });
+        if (r.weeks.length) { ok++; n += r.lessons; } else skip++;
+      } catch (e) { log.innerHTML = `<div class="note err">${esc(weekLabel(w))}: ${esc(e.message)}</div>`; if (btn) btn.disabled = false; return; }
+    }
+    log.innerHTML = `<div class="note ok">Готово: загружено недель ${ok}, уроков ${n}${skip ? `, пропущено ${skip} (уже были в архиве или пустые)` : ''}.</div>`;
+    if (btn) btn.disabled = false;
+    await load(true); render();
+  }
+
+  // обработчики (возвращают true, если событие наше)
+  async function onAct(a, el) {
+    const s = A(), v = el.dataset.v;
+    switch (a) {
+      case 'ar-tab': s.tab = v; await load(); render(); return true;
+      case 'ar-open': if (!v) return true; s.tab = 'week'; s.weekId = v; s.week = null; await load(); render(); return true;
+      case 'ar-kd': openKd(); return true;
+      case 'ar-kd-run': await runKd(); return true;
+      case 'ar-taught': await api.saveSettings({ archiveAsTaught: el.checked }); S.settings.archiveAsTaught = el.checked; S.load = null; await load(true); toast(el.checked ? 'Прочитанные часы считаются по архиву' : 'Архив не влияет на прочитанные часы'); render(); return true;
+      case 'ar-del-sel': { const ids = $$('[data-arsel]:checked').map((x) => x.dataset.arsel); if (!ids.length) { toast('Отметьте недели'); return true; } if (!el.dataset.sure) { el.dataset.sure = 1; el.textContent = `Точно удалить ${ids.length}?`; return true; } await act(() => api.archiveDelete(ids), 'Удалено'); await load(true); render(); return true; }
+      case 'ar-add': openEdit(null, el.dataset.date); return true;
+      case 'ar-edit': if (el.tagName === 'BUTTON' || el.tagName === 'TR') openEdit(el.dataset.id); return true;
+      case 'ar-ed-g': return true;
+      case 'ar-ed-save': case 'ar-ed-del': {
+        const m = $('#ar-ed'); const val = (n) => (m.querySelector(`[name=${n}]`) || {}).value;
+        const body = a === 'ar-ed-del' ? { remove: [el.dataset.id] } : { upsert: [{ id: el.dataset.id || undefined, date: val('date'), pair: +val('pair'), hours: +val('hours'), groupId: val('groupId'), loadRowId: val('loadRowId'), subject: val('subject'), teacherIds: val('teacher') ? [val('teacher')] : [], cancelled: m.querySelector('[name=cancelled]').checked }] };
+        if (a === 'ar-ed-save' && !body.upsert[0].groupId) { toast('Выберите группу', 'err'); return true; }
+        const r = await act(() => api.archiveEdit(s.weekId, body), a === 'ar-ed-del' ? 'Удалено' : 'Сохранено');
+        if (r) { s.week = r; closeModal(); s.list = await api.archive(); S.load = null; s.rep.sum = null; render(); }
+        return true;
+      }
+      case 'ar-map-t': { const x = s.un.teachers[+el.dataset.i]; const to = $('#arm-t' + el.dataset.i).value; if (!to) { toast('Выберите преподавателя'); return true; } const r = await act(() => busy('Пересопоставляю архив…', () => api.archiveMap({ kind: 'teacher', from: x.name, to }))); if (r) { toast(`Готово, изменено занятий: ${r.changed}`); s.un = r.unmatched; s.list = await api.archive(); s.rep.sum = null; render(); } return true; }
+      case 'ar-map-s': { const x = s.un.subjects[+el.dataset.i]; const to = $('#arm-s' + el.dataset.i).value; if (!to) { toast('Выберите строку нагрузки'); return true; } const r = await act(() => busy('Пересопоставляю архив…', () => api.archiveMap({ kind: 'subject', from: x.subject, to, groupId: x.groupId }))); if (r) { toast(`Готово, изменено занятий: ${r.changed}`); s.un = r.unmatched; s.list = await api.archive(); S.load = null; render(); } return true; }
+      case 'ar-rematch': { const r = await act(() => busy('Пересопоставляю…', () => api.archiveRematch())); if (r) { toast(`Изменено занятий: ${r.changed}`); s.un = r.unmatched; s.list = await api.archive(); render(); } return true; }
+      case 'ar-repl': { const body = { from: $('#arr-from').value, to: $('#arr-to').value, groupId: $('#arr-g').value || undefined, dateFrom: $('#arr-df').value || undefined, dateTo: $('#arr-dt').value || undefined }; if (!body.from || !body.to || body.from === body.to) { toast('Выберите, кого и кем заменить', 'err'); return true; } const r = await act(() => api.archiveReplaceTeacher(body)); if (r) { toast(`Заменено в ${r.changed} занятиях`); await load(true); render(); } return true; }
+      case 'ar-sug-all': $$('[data-sug]:not(:disabled)').forEach((x) => (x.checked = true)); return true;
+      case 'ar-sug-apply': { const ids = $$('[data-sug]:checked').map((x) => x.dataset.sug); if (!ids.length) { toast('Отметьте пункты'); return true; } const r = await act(() => api.archiveApplySuggest(ids)); if (r) { toast(`Применено: ${r.applied}`); s.sug = null; await ctx.refreshDir(); await load(true); render(); } return true; }
+      case 'ar-rep-open': s.rep.id = el.dataset.id; s.rep.one = null; await load(); render(); return true;
+      case 'ar-xlsx': { const id = el.dataset.id || ''; const o = s.rep.one; const r = await act(() => busy('Готовлю Excel…', () => api.reportXlsx(id, s.rep.from, s.rep.to, id && o ? `Часы_${o.teacher.short}.xlsx` : `Часы_преподавателей_${s.rep.from || ''}_${s.rep.to || ''}.xlsx`))); if (r) download(r.blob, r.name); return true; }
+      case 'ar-print': window.print(); return true;
+      case 'ar-goto-rep': closeModal(); S.tab = 'archive'; s.tab = 'report'; s.rep.id = el.dataset.id; s.rep.one = null; await load(); render(); return true;
+    }
+    return false;
+  }
+  async function onChange(el) {
+    const s = A(), a = el.dataset.act;
+    if (el.id === 'ar-file' && el.files[0]) {
+      const f = el.files[0];
+      const r = await act(() => busy(`Загружаю ${f.name}…`, () => api.archiveImportFile(f, 'replace')));
+      if (r) { toast(`Архив: недель ${r.weeks.length}, занятий ${r.lessons}, часов ${r.hours}`); s.tab = r.noTeacher + r.noRow ? 'fix' : 'weeks'; s.un = r.unmatched; S.load = null; await load(true); render(); }
+      el.value = ''; return true;
+    }
+    if (a === 'ar-f') { s.filter[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value; render(); return true; }
+    if (a === 'ar-ed-g') { const m = $('#ar-ed'); const sel = m.querySelector('[name=loadRowId]'); const rs = rowsOf(el.value); sel.innerHTML = '<option value="">— не связано с нагрузкой —</option>' + rs.map((r) => `<option value="${r.id}">${esc(r.subjectFull || r.subject)}${r.subgroup ? ` (${r.subgroup} п/г)` : ''}</option>`).join(''); return true; }
+    if (a === 'ar-rep') { s.rep[el.dataset.k] = el.value; s.rep.sum = null; s.rep.one = null; await load(); render(); return true; }
+    return false;
+  }
+  let qT = null;
+  function onInput(el) {
+    if (el.dataset.act !== 'ar-rep-q') return false;
+    clearTimeout(qT); qT = setTimeout(() => { A().rep.q = el.value; render(); const x = $('[data-act=ar-rep-q]'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 200);
+    return true;
+  }
+  return { renderArchive, onAct, onChange, onInput, reset: () => { S.ar = null; } };
+}

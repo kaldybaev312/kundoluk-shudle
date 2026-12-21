@@ -4,6 +4,7 @@ import { ScheduleService } from '../lib/service.js';
 import { LocalStore } from '../lib/stores.js';
 import { parseWorkbook } from '../lib/parser.js';
 import { buildWorkbook } from '../lib/export-xlsx.js';
+import { buildTeacherReport } from '../lib/report-xlsx.js';
 import { weekIdOf } from '../lib/util.js';
 
 export class LocalApi {
@@ -69,6 +70,35 @@ export class LocalApi {
   async pl3Send() { throw new Error('В демо-версии связи с pl3service нет'); }
   async pl3StaffDay() { throw new Error('В демо-версии связи с pl3service нет'); }
   async surveyCommon() { return { token: '', enabled: false }; }
+  // ---------- архив и отчёты ----------
+  archive() { return this.svc.archiveList(); }
+  archiveUnmatched() { return this.svc.archiveUnmatched(); }
+  archiveWeek(w) { return this.svc.archiveWeek(w); }
+  archiveImport(o) { return this.svc.archiveImport(o); }
+  async archiveImportFile(file, mode) {
+    const txt = await file.text();
+    if (/\.json$/i.test(file.name) || txt.trim().startsWith('{')) return this.svc.archiveImport({ format: 'paper', data: JSON.parse(txt), mode });
+    if (!window.XLSX) throw new Error('В демо-версии архив загружается из JSON; Excel — на сервере');
+    const wb = window.XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+    const n = wb.SheetNames.find((x) => /все занятия/i.test(x)) || wb.SheetNames[0];
+    return this.svc.archiveImport({ format: 'rows', data: window.XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null }), mode });
+  }
+  archiveEdit(w, o) { return this.svc.archiveEdit(w, o); }
+  archiveMap(o) { return this.svc.archiveMap(o); }
+  archiveRematch() { return this.svc.archiveRematch(); }
+  archiveReplaceTeacher(o) { return this.svc.archiveReplaceTeacher(o); }
+  archiveDelete(weeks) { return this.svc.archiveDeleteWeeks(weeks); }
+  archiveSuggest() { return this.svc.archiveSuggest(); }
+  archiveApplySuggest(ids) { return this.svc.archiveApplySuggest(ids); }
+  reportTeachers(from, to) { return this.svc.teachersSummary({ from, to }); }
+  reportTeacher(id, from, to) { return this.svc.teacherLessons(id, { from, to }); }
+  async reportXlsx(id, from, to, name) {
+    const ids = id ? [id] : (await this.svc.teachersSummary({ from, to })).map((x) => x.teacherId);
+    const reps = []; for (const t of ids) { const r = await this.svc.teacherLessons(t, { from, to }); if (r.rows.length) reps.push(r); }
+    const wb = await buildTeacherReport(window.ExcelJS, reps, { from, to });
+    return { blob: new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name: name || 'Часы_преподавателей.xlsx' };
+  }
+  surveyAdminEdit() { throw new Error('В демо-версии анкет нет'); }
   attention(w) { return this.svc.attention(w); }
   journal() { return this.svc.journal(); }
   deleteGroups(ids) { return this.svc.deleteGroups(ids); }

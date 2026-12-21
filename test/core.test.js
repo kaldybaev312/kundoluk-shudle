@@ -410,3 +410,56 @@ test('общая ссылка анкеты: найти себя по ФИО и �
   await assert.rejects(svc.surveyFind(c2.token, fam), (e) => e.status === 404);
   assert.ok((await svc.surveyLinks()).find((x) => x.teacherId === t.id).viaCommon);
 });
+
+test('архив: загрузка бумажного расписания, правка, прочитанные часы, отчёт преподавателя', async () => {
+  const svc = await kdService();
+  const d = await svc.dir();
+  const rows = (await svc.loadRows()).filter((r) => r.source === 'kundoluk' && r.kind !== 'practice' && (r.teacherIds || []).length);
+  const r0 = rows[0];
+  const g = d.groups.find((x) => x.id === r0.groupId), t = d.teachers.find((x) => x.id === r0.teacherIds[0]);
+  const W = '2026-09-14';
+  const json = { format: 'schedule-paper/1', hoursPerPair: 2, groups: { [g.code]: g.kundolukId || 'x' }, lessons: [
+    { date: '2026-09-15', order: 1, group: g.code, subject: r0.subjectFull || r0.subject, teacher: t.full || t.short, hours: 2 },
+    { date: '2026-09-16', order: 2, group: g.code, subject: r0.subjectFull || r0.subject, teacher: t.full || t.short, hours: 2 },
+    { date: '2026-09-22', order: 1, group: g.code, subject: r0.subjectFull || r0.subject, teacher: 'Неизвестный Н.Н.', hours: 2 },
+  ] };
+  const imp = await svc.archiveImport({ format: 'paper', data: json });
+  assert.equal(imp.weeks.length, 2);
+  assert.equal(imp.lessons, 3);
+  assert.equal(imp.noTeacher, 1);
+  const w = await svc.archiveWeek(W);
+  assert.equal(w.lessons[0].loadRowId, r0.id, 'связано со строкой нагрузки');
+  assert.deepEqual(w.lessons[0].teacherIds, [t.id]);
+  // прочитанные часы по архиву: 3 занятия × 2 ч к неделе после архива
+  const rep = await svc.loadReport('2026-10-05');
+  assert.equal(rep.rows.find((x) => x.id === r0.id).need.taught, 6);
+  // сопоставление неизвестного → тот же преподаватель
+  const m = await svc.archiveMap({ kind: 'teacher', from: 'Неизвестный Н.Н.', to: t.id });
+  assert.equal(m.changed, 1);
+  // правка: отметить «не проведено» → минус 2 часа
+  const l = w.lessons[1];
+  await svc.archiveEdit(W, { upsert: [{ ...l, groupId: g.id, loadRowId: r0.id, teacherIds: [t.id], cancelled: true }] });
+  assert.equal((await svc.loadReport('2026-10-05')).rows.find((x) => x.id === r0.id).need.taught, 4);
+  // отчёт преподавателя по датам
+  const tr = await svc.teacherLessons(t.id, {});
+  assert.equal(tr.rows.length, 3);
+  assert.equal(tr.hours, 4);
+  assert.equal(tr.byGroupSubject[0].group, g.code);
+  // архив выключен — часы не берутся
+  await svc.saveSettings({ archiveAsTaught: false });
+  assert.notEqual((await svc.loadReport('2026-10-05')).rows.find((x) => x.id === r0.id).need.taught, 4);
+});
+
+test('архив: недели из Kundoluk (журнал → расписание)', async () => {
+  const { parseKdWeek } = await import('../lib/archive.js');
+  const rows = [
+    { staffId: 's1', staffName: 'Иванова А.А.', gradeId: 'g1', gradeName: 'WEB-7/26 1.1 2026', subjectId: 'x', subjectName: 'Физика', lessonDay: '2026-11-30T00:00:00', lesson: 2, bell: '09:30-10:50', roomName: '208' },
+    { staffId: 's1', staffName: 'Иванова А.А.', gradeId: 'g1', gradeName: 'WEB-7/26 1.1 2026', subjectId: 'x', subjectName: 'Физика', lessonDay: '2026-11-30T00:00:00', lesson: 2, bell: '09:30-10:50', roomName: '208' },
+    { staffId: 's1', staffName: 'Иванова А.А.', gradeId: 'g1', gradeName: 'WEB-7/26', subjectId: 'x', subjectName: 'Физика', lessonDay: '2026-12-08T00:00:00', lesson: 1 },
+  ];
+  const out = parseKdWeek(rows, '2026-11-30');
+  assert.equal(out.length, 1, 'дубликаты и чужая неделя отброшены');
+  assert.equal(out[0].group, 'WEB-7/26');
+  assert.equal(out[0].start, '09:30');
+  assert.equal(out[0].room, '208');
+});

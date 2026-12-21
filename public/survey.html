@@ -53,6 +53,7 @@
 <script>
 const D = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 const token = location.pathname.split('/').pop() || new URLSearchParams(location.search).get('t');
+const BYADMIN = new URLSearchParams(location.search).get('by') === 'admin';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 let S = null, MODE = null, WK = null, SCH = null;
@@ -83,7 +84,7 @@ async function load() {
   const r = await fetch('/api/survey/' + encodeURIComponent(token));
   const j = await r.json();
   if (!r.ok) { $('#app').innerHTML = `<div class="done"><h1>Ссылка не работает</h1><p>${esc(j.error)}</p></div>`; return; }
-  S = j; MODE = S.submittedAt ? 'sch' : 'sv';
+  S = j; MODE = S.submittedAt && !BYADMIN ? 'sch' : 'sv';
   MODE === 'sch' ? showSchedule() : render();
 }
 
@@ -91,7 +92,7 @@ function render() {
   const t = S.teacher, A = S.answers || {};
   const ansRow = (id) => (A.rows || []).find((x) => x.rowId === id) || {};
   const av = (t.avail || []).map((a, i) => ((t.offDays || []).includes(i) ? 'off' : a));
-  let h = tabs() + (new URLSearchParams(location.search).get('first') ? `<div class="bm">📌 Сохраните эту страницу в закладки или на главный экран телефона — это ваша личная ссылка: здесь анкета и «Моё расписание». Никому её не пересылайте.</div>` : '') + `<h1>Анкета преподавателя</h1><div><b>${esc(t.full || t.short)}</b></div>
+  let h = tabs() + (BYADMIN ? `<div class="bm" style="background:#fff4e5;border-color:#f2c66d">✎ Режим завуча: вы исправляете анкету преподавателя. Сохранится с отметкой «исправлено завучем»${S.submittedAt ? '' : ' (преподаватель её ещё не отправлял)'}.</div>` : '') + (new URLSearchParams(location.search).get('first') ? `<div class="bm">📌 Сохраните эту страницу в закладки или на главный экран телефона — это ваша личная ссылка: здесь анкета и «Моё расписание». Никому её не пересылайте.</div>` : '') + `<h1>Анкета преподавателя</h1><div><b>${esc(t.full || t.short)}</b></div>
     <p class="hint">3–5 минут. Данные уже заполнены из Kundoluk — проверьте и поправьте. Ответы сразу попадут в составление расписания. ${S.submittedAt ? `<br><b>Вы уже отвечали ${new Date(S.submittedAt).toLocaleString('ru')}</b> — можно изменить и отправить снова.` : ''}</p>`;
   // 1. явка
   h += `<div class="sec"><h2>1. Когда вы можете вести занятия</h2><p class="hint">Если работаете ещё где-то — отметьте это время как «не прихожу» или укажите часы.</p>
@@ -151,7 +152,7 @@ async function send() {
   const body = { avail, maxPerDay: v('maxPerDay') || null, rows, poDays, missing, vacancies: $$('[name=vac]:checked').map((x) => x.value), room: v('room'), canSubjects: $$('[name=can]:checked').map((x) => x.value), comment: v('comment') };
   $('#send').disabled = true; $('#st').textContent = 'Отправляю…';
   try {
-    const r = await fetch('/api/survey/' + encodeURIComponent(token), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch((BYADMIN ? '/api/survey-admin/edit/' : '/api/survey/') + encodeURIComponent(token), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Ошибка');
     $('#app').innerHTML = `<div class="done"><h1>Спасибо!</h1><p>Ответы сохранены и уже учитываются в расписании.${j.review ? `<br>Исправления нагрузки (${j.review}) переданы завучу на проверку.` : ''}</p><p class="muted">Если что-то изменится — откройте эту же ссылку и отправьте снова.</p></div>`;
