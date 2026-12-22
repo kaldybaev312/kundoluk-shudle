@@ -82,6 +82,11 @@ export class HttpApi {
     const res = await this._r('GET', `/api/reports/teachers.xlsx?from=${from || ''}&to=${to || ''}${id ? '&teacher=' + encodeURIComponent(id) : ''}`, null, true);
     return { blob: await res.blob(), name: name || 'Часы_преподавателей.xlsx' };
   }
+  reportGroups(from, to) { return this._r('GET', `/api/reports/groups?from=${from || ''}&to=${to || ''}`); }
+  async reportGroupsXlsx(id, from, to, name) {
+    const res = await this._r('GET', `/api/reports/groups.xlsx?from=${from || ''}&to=${to || ''}${id ? '&group=' + encodeURIComponent(id) : ''}`, null, true);
+    return { blob: await res.blob(), name };
+  }
   surveyAdminEdit(token, body) { return this._r('POST', `/api/survey-admin/edit/${token}`, body); }
   archiveFillSurveys(o) { return this._r('POST', '/api/archive/fill-surveys', o || {}); }
   archiveToDraft(w, target, o) { return this._r('POST', `/api/archive/weeks/${w}/to-draft`, { target, ...(o || {}) }); }

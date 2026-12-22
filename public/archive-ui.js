@@ -31,6 +31,11 @@ export function createArchiveUI(ctx) {
       if (a.weekId && (!a.week || a.week.weekId !== a.weekId || force)) a.week = await api.archiveWeek(a.weekId);
     }
     if (a.tab === 'suggest' && (!a.sug || force)) a.sug = await api.archiveSuggest();
+    if (force && a.gm) a.gm.data = null;
+    if (a.tab === 'gmonth') {
+      a.gm = a.gm || { unit: 'lessons', id: '', from: a.list.period ? a.list.period[0] : '', to: isoDate(new Date()) };
+      if (!a.gm.data) a.gm.data = await api.reportGroups(a.gm.from, a.gm.to);
+    }
     if (a.tab === 'report') {
       if (!a.rep.from && a.list.period) { a.rep.from = a.list.period[0]; a.rep.to = a.list.period[1]; }
       if (!a.rep.sum || force) a.rep.sum = await api.reportTeachers(a.rep.from, a.rep.to);
@@ -43,7 +48,7 @@ export function createArchiveUI(ctx) {
     const a = A();
     if (!a.list) { load().then(render); return '<div class="empty-state"><span class="spinner"></span></div>'; }
     const L = a.list, t = L.total;
-    const tabs = [['groups', 'По группам'], ['weeks', 'Недели'], ['week', a.weekId ? 'Неделя ' + weekLabel(a.weekId) : 'Неделя'], ['fix', `Ошибки и сопоставление${a.clashN != null ? ` <span class="badge warn">${a.clashN}</span>` : ''}`], ['suggest', 'Настройки из архива'], ['report', 'Отчёты преподавателей']];
+    const tabs = [['groups', 'По группам'], ['weeks', 'Недели'], ['week', a.weekId ? 'Неделя ' + weekLabel(a.weekId) : 'Неделя'], ['fix', `Ошибки и сопоставление${a.clashN != null ? ` <span class="badge warn">${a.clashN}</span>` : ''}`], ['suggest', 'Настройки из архива'], ['report', 'Отчёты преподавателей'], ['gmonth', 'Уроки групп по месяцам']];
     let h = `<div class="card ar-head"><div class="bd">
       <div class="ar-kpis"><div><b>${L.weeks.length}</b><span>недель</span></div><div><b>${t.lessons}</b><span>занятий у групп</span></div><div><b>${t.hours}</b><span>часов у групп</span></div><div title="Совместное занятие нескольких групп преподавателю засчитывается один раз"><b>${t.teacherHours}</b><span>часов у преподавателей</span></div>
       <div class="${t.noTeacher ? 'warn' : ''}"><b>${t.noTeacher}</b><span>без преподавателя</span></div><div class="${t.noRow ? 'warn' : ''}"><b>${t.noRow}</b><span>не связано с нагрузкой</span></div></div>
@@ -56,12 +61,13 @@ export function createArchiveUI(ctx) {
       <p class="hint" style="margin:6px 0 0">${L.period ? `Период: ${dmy(L.period[0])} – ${dmy(L.period[1])}. ` : ''}Архив — как занятия прошли на самом деле (бумажное расписание, правки). ${L.asTaught ? `<b>Прочитанные часы</b> считаются по архиву до ${L.weeks.length ? dmy(addDays(L.weeks[L.weeks.length - 1].weekId, 5)) : '—'}, дальше — по опубликованным неделям. Ручная отметка «прочитано» новее архива важнее.` : 'Прочитанные часы по архиву сейчас не считаются.'}</p>
     </div></div>
     <div class="seg sub2">${tabs.map(([k, n]) => `<button class="${a.tab === k ? 'on' : ''}" data-act="ar-tab" data-v="${k}" ${k === 'week' && !a.weekId ? 'disabled' : ''}>${n}</button>`).join('')}</div>`;
-    if (!L.weeks.length && a.tab !== 'report') return h + `<div class="empty-state"><h2>Архив пуст</h2><p>Загрузите файл бумажного расписания (<code>raspisanie.json</code> или Excel с листом «Все занятия») или загрузите недели из Kundoluk.</p></div>`;
+    if (!L.weeks.length && a.tab !== 'report' && a.tab !== 'gmonth') return h + `<div class="empty-state"><h2>Архив пуст</h2><p>Загрузите файл бумажного расписания (<code>raspisanie.json</code> или Excel с листом «Все занятия») или загрузите недели из Kundoluk.</p></div>`;
     if (a.tab === 'groups') h += a.groups ? renderGroups() : '<div class="empty-state"><span class="spinner"></span></div>';
     else if (a.tab === 'weeks') h += renderWeeks();
     else if (a.tab === 'week') h += a.week ? renderWeek() : '<div class="empty-state"><span class="spinner"></span></div>';
     else if (a.tab === 'fix') h += a.un ? renderFix() : '<div class="empty-state"><span class="spinner"></span></div>';
     else if (a.tab === 'suggest') h += a.sug ? renderSuggest() : '<div class="empty-state"><span class="spinner"></span></div>';
+    else if (a.tab === 'gmonth') h += a.gm && a.gm.data ? renderGroupReport() : '<div class="empty-state"><span class="spinner"></span></div>';
     else if (a.tab === 'report') h += a.rep.sum ? renderReport() : '<div class="empty-state"><span class="spinner"></span></div>';
     return h;
   }
@@ -273,6 +279,31 @@ export function createArchiveUI(ctx) {
       ${s.items.map((x) => `<label class="sug ${x.kind}"><input type="checkbox" data-sug="${esc(x.id)}" ${x.kind === 'info' ? 'disabled' : ''}><span class="badge">${KIND[x.kind] || x.kind}</span> ${esc(x.text)}</label>`).join('')}</div></div>`;
   }
 
+  // ---------- отчёт по группам: месяц × предмет — сколько каких уроков было ----------
+  function renderGroupReport() {
+    const m = A().gm, R = m.data, ms = R.months, q = (m.q || '').toLowerCase();
+    const list = R.groups.filter((g) => !q || g.code.toLowerCase().includes(q));
+    const g = R.groups.find((x) => x.id === m.id);
+    const mh = ms.map((x) => `<th class="num">${MON[+x.slice(5) - 1]}<small>${x.slice(0, 4)}</small></th>`).join('');
+    const cell = (c) => (c && (c.lessons || c.cancelled) ? `<b>${m.unit === 'hours' ? c.hours : c.lessons}</b><small>${m.unit === 'hours' ? plural(c.lessons, 'занятие', 'занятия', 'занятий') : c.hours + ' ч'}</small>` : '<span class="muted">—</span>');
+    let h = `<div class="ar-bar"><span>Период</span><input class="inp" type="date" data-act="ar-gm" data-k="from" value="${m.from || ''}"><span>–</span><input class="inp" type="date" data-act="ar-gm" data-k="to" value="${m.to || ''}">
+      <div class="seg"><button class="${m.unit === 'hours' ? '' : 'on'}" data-act="ar-gm-unit" data-v="lessons">Занятия</button><button class="${m.unit === 'hours' ? 'on' : ''}" data-act="ar-gm-unit" data-v="hours">Часы</button></div><div class="spacer"></div>
+      <button class="btn primary" data-act="ar-gm-xlsx">⬇ Excel: все группы</button></div>
+      <div class="ar-rep"><div class="card ar-list"><div class="bd" style="padding:8px"><input class="inp" type="search" placeholder="Поиск группы" data-act="ar-gm-q" value="${esc(m.q || '')}"></div><table class="tlist hover"><tbody>
+      <tr class="${g ? '' : 'sel'}" data-act="ar-gm-open" data-id="" style="cursor:pointer"><td><b>Все группы</b></td><td></td></tr>
+      ${list.map((x) => `<tr class="${m.id === x.id ? 'sel' : ''}" data-act="ar-gm-open" data-id="${esc(x.id)}" style="cursor:pointer"><td>${esc(x.code)}</td><td>${x.hours} ч</td></tr>`).join('')}</tbody></table></div><div class="ar-detail">`;
+    if (!R.groups.length) return h + '<div class="empty-state"><p>Нет занятий за период</p></div></div></div>';
+    if (!g) {
+      h += `<div class="card"><div class="hd"><h3>Все группы по месяцам</h3><span class="hint">клик по группе — какие уроки были</span></div><div class="gm-wrap"><table class="tlist hover gm"><thead><tr><th>Группа</th>${mh}<th class="num">Всего</th></tr></thead><tbody>
+        ${list.map((x) => `<tr data-act="ar-gm-open" data-id="${esc(x.id)}" style="cursor:pointer"><td><b>${esc(x.code)}</b></td>${ms.map((k) => `<td class="num">${cell(x.total[k])}</td>`).join('')}<td class="num tot">${cell(x)}</td></tr>`).join('')}</tbody></table></div></div>`;
+    } else {
+      h += `<div class="card"><div class="hd"><h3>${esc(g.code)}</h3><span class="hint">${esc(g.name)}</span><div class="spacer"></div><button class="btn sm" data-act="ar-gm-xlsx" data-id="${esc(g.id)}">⬇ Excel</button><button class="btn sm ghost" data-act="ar-print">🖨 Печать</button></div><div class="gm-wrap"><table class="tlist gm"><thead><tr><th>Предмет</th>${mh}<th class="num">Всего</th><th>Преподаватели</th></tr></thead><tbody>
+        ${g.subjects.map((x) => `<tr><td>${esc(x.subject)}${x.subgroup ? ` <span class="muted">(${x.subgroup} п/г)</span>` : ''}</td>${ms.map((k) => `<td class="num">${cell(x.months[k])}</td>`).join('')}<td class="num tot">${cell(x)}</td><td class="hint">${x.teachers.map((t) => esc(t.name) + (x.teachers.length > 1 ? ` ${t.hours} ч` : '')).join(', ')}${x.cancelled ? `<div class="st-over">не проведено: ${x.cancelled}</div>` : ''}</td></tr>`).join('')}
+        <tr class="ar-day"><td>Всего</td>${ms.map((k) => `<td class="num">${cell(g.total[k])}</td>`).join('')}<td class="num tot">${cell(g)}</td><td></td></tr></tbody></table></div></div>`;
+    }
+    return h + '</div></div>';
+  }
+
   function renderReport() {
     const r = A().rep;
     const sum = r.sum;
@@ -385,6 +416,9 @@ export function createArchiveUI(ctx) {
       case 'ar-rep-open': s.rep.id = el.dataset.id; s.rep.one = null; await load(); render(); return true;
       case 'ar-xlsx': { const id = el.dataset.id || ''; const o = s.rep.one; const r = await act(() => busy('Готовлю Excel…', () => api.reportXlsx(id, s.rep.from, s.rep.to, id && o ? `Часы_${o.teacher.short}.xlsx` : `Часы_преподавателей_${s.rep.from || ''}_${s.rep.to || ''}.xlsx`))); if (r) download(r.blob, r.name); return true; }
       case 'ar-print': window.print(); return true;
+      case 'ar-gm-open': s.gm.id = el.dataset.id; render(); return true;
+      case 'ar-gm-unit': s.gm.unit = v; render(); return true;
+      case 'ar-gm-xlsx': { const id = el.dataset.id || '', g = s.gm.data.groups.find((x) => x.id === id); const r = await act(() => busy('Готовлю Excel…', () => api.reportGroupsXlsx(id, s.gm.from, s.gm.to, g ? `Уроки_${g.code.replace(/[^\p{L}\d._-]+/gu, '-')}.xlsx` : `Уроки_по_группам_${s.gm.from || ''}_${s.gm.to || ''}.xlsx`))); if (r) download(r.blob, r.name); return true; }
       case 'ar-view': s.view = v; render(); return true;
       case 'ar-g': s.gid = el.dataset.id; s.grp = null; await load(); render(); return true;
       case 'ar-gw': s.weekId = v; s.week = null; await load(); render(); return true;
@@ -416,12 +450,14 @@ export function createArchiveUI(ctx) {
     }
     if (a === 'ar-f') { s.filter[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value; render(); return true; }
     if (a === 'ar-ed-g') { const m = $('#ar-ed'); const sel = m.querySelector('[name=loadRowId]'); const rs = rowsOf(el.value); sel.innerHTML = '<option value="">— не связано с нагрузкой —</option>' + rs.map((r) => `<option value="${r.id}">${esc(r.subjectFull || r.subject)}${r.subgroup ? ` (${r.subgroup} п/г)` : ''}</option>`).join(''); return true; }
+    if (a === 'ar-gm') { s.gm[el.dataset.k] = el.value; s.gm.data = null; await load(); render(); return true; }
     if (a === 'ar-rep') { s.rep[el.dataset.k] = el.value; s.rep.sum = null; s.rep.one = null; await load(); render(); return true; }
     return false;
   }
   let qT = null;
   function onInput(el) {
     if (el.dataset.act === 'ar-gq') { clearTimeout(qT); qT = setTimeout(() => { A().gq = el.value; render(); const x = $('[data-act=ar-gq]'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 200); return true; }
+    if (el.dataset.act === 'ar-gm-q') { clearTimeout(qT); qT = setTimeout(() => { A().gm.q = el.value; render(); const x = $('[data-act=ar-gm-q]'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 200); return true; }
     if (el.dataset.act !== 'ar-rep-q') return false;
     clearTimeout(qT); qT = setTimeout(() => { A().rep.q = el.value; render(); const x = $('[data-act=ar-rep-q]'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 200);
     return true;

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'url';
 import { parseWorkbook } from './lib/parser.js';
 import { ScheduleService } from './lib/service.js';
 import { FileStore, MongoStore } from './lib/stores-node.js';
-import { buildTeacherReport } from './lib/report-xlsx.js';
+import { buildTeacherReport, buildGroupReport } from './lib/report-xlsx.js';
 import { buildWorkbook } from './lib/export-xlsx.js';
 import { weekIdOf } from './lib/util.js';
 import { createRelay } from './lib/relay.js';
@@ -206,6 +206,17 @@ api.post('/archive/suggest', h((req) => svc.archiveApplySuggest((req.body || {})
 const dateQ = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? v : undefined);
 api.get('/reports/teachers', h((req) => svc.teachersSummary({ from: dateQ(req.query.from), to: dateQ(req.query.to) })));
 api.get('/reports/teacher/:id', h((req) => svc.teacherLessons(req.params.id, { from: dateQ(req.query.from), to: dateQ(req.query.to) })));
+api.get('/reports/groups', h((req) => svc.groupsMonthly({ from: dateQ(req.query.from), to: dateQ(req.query.to) })));
+api.get('/reports/groups.xlsx', async (req, res) => {
+  try {
+    const from = dateQ(req.query.from), to = dateQ(req.query.to);
+    const rep = await svc.groupsMonthly({ from, to, groupId: req.query.group ? String(req.query.group) : undefined });
+    const wb = await buildGroupReport(ExcelJS, rep, { from, to });
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent('Уроки_по_группам.xlsx')}`);
+    await wb.xlsx.write(res); res.end();
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
 api.get('/reports/teachers.xlsx', async (req, res) => {
   try {
     const from = dateQ(req.query.from), to = dateQ(req.query.to);

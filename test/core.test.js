@@ -542,3 +542,24 @@ test('архив загружен раньше справочника — пер
   assert.equal(l.total.noGroup, 0, 'пересвязано после загрузки справочника');
   assert.equal((await svc.archiveWeek('2026-09-14')).lessons[0].groupId, g.id);
 });
+
+test('отчёт по группам: в каждом месяце сколько каких уроков; отменённые отдельно; Excel', async () => {
+  const svc = await kdService();
+  const g = (await svc.dir()).groups.find((x) => x.kundolukId);
+  const L = (date, order, subject, hours = 2) => ({ date, order, group: g.code, subject, teacher: 'Кто-то К.К.', hours });
+  await svc.archiveImport({ format: 'paper', data: { groups: { [g.code]: g.kundolukId }, lessons: [L('2026-09-29', 1, 'Черчение йцу'), L('2026-09-30', 1, 'черчение йцу'), L('2026-10-01', 1, 'Черчение йцу'), L('2026-10-02', 1, 'Вязание фыв'), L('2026-10-02', 2, 'Вязание фыв')] } });
+  const w = await svc.archiveWeek('2026-09-28');
+  const c = w.lessons.find((l) => l.date === '2026-10-02' && l.pair === 2);
+  await svc.archiveEdit('2026-09-28', { upsert: [{ ...c, subject: c.subjectFull, cancelled: true }] });
+  const r = await svc.groupsMonthly({});
+  assert.deepEqual(r.months, ['2026-09', '2026-10']);
+  const x = r.groups.find((y) => y.id === g.id);
+  const ch = x.subjects.find((s) => /черчение/i.test(s.subject)), v = x.subjects.find((s) => /вязание/i.test(s.subject));
+  assert.deepEqual([ch.months['2026-09'].lessons, ch.months['2026-09'].hours, ch.months['2026-10'].lessons], [2, 4, 1]);
+  assert.deepEqual([v.months['2026-10'].lessons, v.cancelled], [1, 1]);
+  assert.deepEqual([x.lessons, x.hours, x.total['2026-10'].hours], [4, 8, 4]);
+  assert.equal((await svc.groupsMonthly({ from: '2026-10-01' })).groups[0].lessons, 2);
+  const { buildGroupReport } = await import('../lib/report-xlsx.js');
+  const wb = await buildGroupReport((await import('exceljs')).default, r, {});
+  assert.equal(wb.worksheets.length, 2);
+});

@@ -4,7 +4,7 @@ import { ScheduleService } from '../lib/service.js';
 import { LocalStore } from '../lib/stores.js';
 import { parseWorkbook } from '../lib/parser.js';
 import { buildWorkbook } from '../lib/export-xlsx.js';
-import { buildTeacherReport } from '../lib/report-xlsx.js';
+import { buildTeacherReport, buildGroupReport } from '../lib/report-xlsx.js';
 import { weekIdOf } from '../lib/util.js';
 
 export class LocalApi {
@@ -97,6 +97,11 @@ export class LocalApi {
     const reps = []; for (const t of ids) { const r = await this.svc.teacherLessons(t, { from, to }); if (r.rows.length) reps.push(r); }
     const wb = await buildTeacherReport(window.ExcelJS, reps, { from, to });
     return { blob: new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name: name || 'Часы_преподавателей.xlsx' };
+  }
+  reportGroups(from, to) { return this.svc.groupsMonthly({ from, to }); }
+  async reportGroupsXlsx(id, from, to, name) {
+    const wb = await buildGroupReport(window.ExcelJS, await this.svc.groupsMonthly({ from, to, groupId: id || undefined }), { from, to });
+    return { blob: new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name };
   }
   surveyAdminEdit() { throw new Error('В демо-версии анкет нет'); }
   archiveFillSurveys(o) { return this.svc.archiveFillSurveys(o); }
