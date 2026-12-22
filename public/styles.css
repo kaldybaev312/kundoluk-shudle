@@ -321,3 +321,21 @@ td.ac.whole { background: repeating-linear-gradient(135deg, #f6f8f9 0 6px, #fff 
 .al.dim { opacity: .28; }
 .al.hl { box-shadow: 0 0 0 2px hsl(var(--h) 55% 45%); }
 .al.dragging { opacity: .4; }
+/* архив по группам */
+.wk-strip { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 10px; }
+.wk-strip button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 4px 8px; cursor: pointer; text-align: center; min-width: 54px; }
+.wk-strip button small { display: block; color: var(--ink3); font-size: 11px; }
+.wk-strip button.on { border-color: var(--acc); box-shadow: 0 0 0 2px var(--acc2); }
+.wk-strip button.pp b { color: #8a5a00; }
+table.ar-grid.one { width: 100%; table-layout: fixed; }
+table.ar-grid.one thead th { min-width: 0; }
+table.ar-grid.one .c1 { left: 0; width: 56px; min-width: 56px; }
+table.ar-grid.one .c1 small { display: block; color: var(--ink3); font-weight: 400; font-size: 10px; }
+table.ar-grid.one td.ac { height: 62px; }
+.al.big b, .al.big span { max-width: none; white-space: normal; }
+.al em { display: block; font-style: normal; font-size: 10px; color: var(--warn); }
+td.ac.hole { background: repeating-linear-gradient(135deg, #fff4f2 0 6px, #ffe9e5 6px 12px); }
+td.ac .mk { display: block; text-align: center; color: var(--err); font-size: 11px; padding-top: 18px; }
+.pbar { height: 6px; background: #eef1f3; border-radius: 3px; overflow: hidden; } .pbar i { display: block; height: 100%; background: var(--acc); }
+.prob { padding: 4px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }
+.badge.err { background: var(--err-bg); color: var(--err); } .badge.info { background: #eef4ff; color: #3559a8; }

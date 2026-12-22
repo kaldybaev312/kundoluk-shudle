@@ -9,7 +9,7 @@ const SRC = { paper: 'бумага', kundoluk: 'Kundoluk', manual: 'правки
 
 export function createArchiveUI(ctx) {
   const { S, api, $, $$, toast, act, busy, openModal, closeModal, download, render, plural } = ctx;
-  const A = () => (S.ar = S.ar || { tab: 'weeks', filter: {}, rep: {}, view: 'grid' });
+  const A = () => (S.ar = S.ar || { tab: 'groups', filter: {}, rep: {}, view: 'grid' });
   const G = () => new Map(S.dir.groups.map((g) => [g.id, g]));
   const T = () => new Map(S.dir.teachers.map((t) => [t.id, t]));
   const tOpts = (sel, withEmpty = true) => (withEmpty ? '<option value="">— не указан —</option>' : '') + [...S.dir.teachers].sort((a, b) => a.short.localeCompare(b.short, 'ru')).map((t) => `<option value="${t.id}" ${sel === t.id ? 'selected' : ''}>${esc(t.short)}${t.full && t.full !== t.short ? ' — ' + esc(t.full) : ''}</option>`).join('');
@@ -20,7 +20,14 @@ export function createArchiveUI(ctx) {
     const a = A();
     if (!a.list || force) a.list = await api.archive();
     if (a.tab === 'week' && a.weekId && (!a.week || a.week.weekId !== a.weekId || force)) a.week = await api.archiveWeek(a.weekId);
-    if (a.tab === 'fix' && (!a.un || force)) a.un = await api.archiveUnmatched();
+    if (a.tab === 'fix' && (!a.un || force)) { a.un = await api.archiveUnmatched(); a.clashes = await api.archiveClashes(); a.clashN = a.clashes.filter((x) => x.kind === 'clash').length; }
+    if (a.tab === 'groups') {
+      if (!a.groups || force) a.groups = await api.archiveGroups();
+      if (!a.gid && a.groups.length) a.gid = a.groups[0].id;
+      if (a.gid && (!a.grp || a.grp.group.id !== a.gid || force)) a.grp = await api.archiveGroup(a.gid);
+      if (a.grp && (!a.weekId || !a.list.weeks.some((w) => w.weekId === a.weekId))) a.weekId = (a.grp.weekHours.find((w) => w.hours) || a.grp.weekHours[0] || {}).weekId;
+      if (a.weekId && (!a.week || a.week.weekId !== a.weekId || force)) a.week = await api.archiveWeek(a.weekId);
+    }
     if (a.tab === 'suggest' && (!a.sug || force)) a.sug = await api.archiveSuggest();
     if (a.tab === 'report') {
       if (!a.rep.from && a.list.period) { a.rep.from = a.list.period[0]; a.rep.to = a.list.period[1]; }
@@ -34,9 +41,9 @@ export function createArchiveUI(ctx) {
     const a = A();
     if (!a.list) { load().then(render); return '<div class="empty-state"><span class="spinner"></span></div>'; }
     const L = a.list, t = L.total;
-    const tabs = [['weeks', 'Недели'], ['week', a.weekId ? 'Неделя ' + weekLabel(a.weekId) : 'Неделя'], ['fix', `Сопоставить${t.noTeacher + t.noRow ? ` <span class="badge warn">${t.noTeacher + t.noRow}</span>` : ''}`], ['suggest', 'Настройки из архива'], ['report', 'Отчёты преподавателей']];
+    const tabs = [['groups', 'По группам'], ['weeks', 'Недели'], ['week', a.weekId ? 'Неделя ' + weekLabel(a.weekId) : 'Неделя'], ['fix', `Ошибки и сопоставление${a.clashN != null ? ` <span class="badge warn">${a.clashN}</span>` : ''}`], ['suggest', 'Настройки из архива'], ['report', 'Отчёты преподавателей']];
     let h = `<div class="card ar-head"><div class="bd">
-      <div class="ar-kpis"><div><b>${L.weeks.length}</b><span>недель</span></div><div><b>${t.lessons}</b><span>занятий</span></div><div><b>${t.hours}</b><span>часов</span></div>
+      <div class="ar-kpis"><div><b>${L.weeks.length}</b><span>недель</span></div><div><b>${t.lessons}</b><span>занятий у групп</span></div><div><b>${t.hours}</b><span>часов у групп</span></div><div title="Совместное занятие нескольких групп преподавателю засчитывается один раз"><b>${t.teacherHours}</b><span>часов у преподавателей</span></div>
       <div class="${t.noTeacher ? 'warn' : ''}"><b>${t.noTeacher}</b><span>без преподавателя</span></div><div class="${t.noRow ? 'warn' : ''}"><b>${t.noRow}</b><span>не связано с нагрузкой</span></div></div>
       <div class="ar-actions">
         <label class="btn primary">⬆ Загрузить файл (JSON или Excel)<input type="file" id="ar-file" accept=".json,.xlsx,.xls" hidden></label>
@@ -48,11 +55,75 @@ export function createArchiveUI(ctx) {
     </div></div>
     <div class="seg sub2">${tabs.map(([k, n]) => `<button class="${a.tab === k ? 'on' : ''}" data-act="ar-tab" data-v="${k}" ${k === 'week' && !a.weekId ? 'disabled' : ''}>${n}</button>`).join('')}</div>`;
     if (!L.weeks.length && a.tab !== 'report') return h + `<div class="empty-state"><h2>Архив пуст</h2><p>Загрузите файл бумажного расписания (<code>raspisanie.json</code> или Excel с листом «Все занятия») или загрузите недели из Kundoluk.</p></div>`;
-    if (a.tab === 'weeks') h += renderWeeks();
+    if (a.tab === 'groups') h += a.groups ? renderGroups() : '<div class="empty-state"><span class="spinner"></span></div>';
+    else if (a.tab === 'weeks') h += renderWeeks();
     else if (a.tab === 'week') h += a.week ? renderWeek() : '<div class="empty-state"><span class="spinner"></span></div>';
     else if (a.tab === 'fix') h += a.un ? renderFix() : '<div class="empty-state"><span class="spinner"></span></div>';
     else if (a.tab === 'suggest') h += a.sug ? renderSuggest() : '<div class="empty-state"><span class="spinner"></span></div>';
     else if (a.tab === 'report') h += a.rep.sum ? renderReport() : '<div class="empty-state"><span class="spinner"></span></div>';
+    return h;
+  }
+
+
+  // ---------- по группам: неделя группы крупно, предметы против нагрузки, проблемы ----------
+  function renderGroups() {
+    const a = A(), q = (a.gq || '').toLowerCase();
+    const list = a.groups.filter((g) => !q || g.code.toLowerCase().includes(q));
+    let sec = '';
+    let h = `<div class="ar-rep"><div class="card ar-list"><div class="bd" style="padding:8px"><input class="inp" type="search" placeholder="Поиск группы" data-act="ar-gq" value="${esc(a.gq || '')}"></div><table class="tlist hover"><tbody>`;
+    for (const g of list) {
+      if (g.section !== sec) { sec = g.section; h += `<tr class="ar-day"><td colspan="3">${esc(sec)}</td></tr>`; }
+      h += `<tr class="${a.gid === g.id ? 'sel' : ''}" data-act="ar-g" data-id="${g.id}" style="cursor:pointer"><td><b>${esc(g.code)}</b></td><td>${g.hours} ч</td><td>${g.bad ? `<span class="badge warn" title="Занятий с ошибками">${g.bad}</span>` : ''}</td></tr>`;
+    }
+    h += `</tbody></table></div><div class="ar-detail">${a.grp ? renderGroupOne() : ''}</div></div>`;
+    return h;
+  }
+  function renderGroupOne() {
+    const a = A(), G0 = a.grp, g = G0.group, tm = T();
+    const rowsById = new Map(((S.load && S.load.rows) || []).map((r) => [r.id, r]));
+    const w = a.week && a.week.weekId === a.weekId ? a.week : null;
+    const ls = w ? w.lessons.filter((l) => l.groupId === g.id) : [];
+    const maxP = Math.max(4, ...ls.map((l) => l.pair || 0));
+    const PK = { window: ['окно', 'warn'], late: ['не с 1-й пары', 'info'], double: ['два занятия сразу', 'err'], teacher: ['накладка', 'err'], stream: ['поток?', 'info'], noTeacher: ['нет преподавателя', 'warn'] };
+    const probW = G0.problems.filter((p) => w && p.date >= w.weekId && p.date <= addDays(w.weekId, 6));
+    const card = (l) => {
+      const main = l.jointOf ? w.lessons.find((x) => x.id === l.jointOf) || l : l;
+      const r = rowsById.get(l.loadRowId);
+      const name = r ? r.subject : (l.subjectPaper || l.subjectFull || l.subject);
+      const tn = l.teacherIds.length ? l.teacherIds.map((x) => (tm.get(x) || {}).short).join(', ') : '⚠ ' + (l.teacher || 'нет');
+      const jt = l.jointOf ? main.group : (w.lessons.find((x) => x.jointOf === l.id) || {}).group;
+      return `<div class="al big ${l.cancelled ? 'cx' : ''} ${!l.teacherIds.length || !l.loadRowId ? 'bad' : ''}" draggable="true" data-act="ar-edit" data-id="${main.id}" data-gid="${l.groupId}" style="--h:${hueOf(name)}" title="${esc(l.subjectFull || l.subject)}"><b>${esc(name)}</b><span>${esc(tn)}</span>${jt ? `<i>+ ${esc(jt)}</i>` : ''}${l.loadRowId ? '' : '<em>нет в нагрузке</em>'}</div>`;
+    };
+    let h = `<div class="card"><div class="hd"><h3>${esc(g.code)}</h3><span class="hint">${esc(g.name)}${g.bellName ? ' · ' + esc(g.bellName) : ''}</span><div class="spacer"></div><button class="btn sm" data-act="ar-to-draft">➜ Неделю в черновик…</button></div><div class="bd">
+      <div class="ar-kpis"><div><b>${G0.totals.hours}</b><span>часов за период</span></div><div><b>${G0.totals.lessons}</b><span>занятий</span></div><div class="${G0.problems.some((p) => PK[p.kind][1] === 'err') ? 'warn' : ''}"><b>${G0.problems.filter((p) => p.kind !== 'stream' && p.kind !== 'late').length}</b><span>замечаний</span></div></div>
+      <div class="wk-strip">${G0.weekHours.map((x) => `<button class="${x.weekId === a.weekId ? 'on' : ''} ${x.pp ? 'pp' : ''}" data-act="ar-gw" data-v="${x.weekId}" title="${esc(weekLabel(x.weekId))}${x.pp ? ' · есть П/П' : ''}"><small>${fmtDM(x.weekId)}</small><b>${x.hours}</b></button>`).join('')}</div></div></div>`;
+    if (w) {
+      h += `<div class="ar-bar" style="margin-top:12px"><b>${esc(weekLabel(w.weekId))}</b><span class="hint">клик — правка, пустая клетка — новое занятие, перетаскивание — перенос</span></div>
+        <div class="ar-grid-wrap"><table class="ar-grid one"><thead><tr><th class="c1">№</th>${[0, 1, 2, 3, 4, 5].map((d) => { const dt = addDays(w.weekId, d); const n = ls.filter((l) => l.date === dt && !l.cancelled).reduce((s0, l) => s0 + l.hours, 0); return `<th>${DAYS[d]} <span class="muted">${fmtDM(dt)}</span><div class="dcnt">${n ? n + ' ч' : 'нет занятий'}</div></th>`; }).join('')}</tr></thead><tbody>`;
+      const span = new Set();
+      for (let p = 1; p <= maxP; p++) {
+        h += `<tr><th class="c1">${p}${g.slots[p - 1] ? `<small>${g.slots[p - 1]}</small>` : ''}</th>`;
+        for (let d = 0; d < 6; d++) {
+          const dt = addDays(w.weekId, d);
+          if (span.has(d)) continue;
+          const whole = ls.filter((l) => l.date === dt && l.hours >= 6);
+          if (whole.length && p === 1) { span.add(d); h += `<td class="ac whole" rowspan="${maxP}" data-g="${g.id}" data-date="${dt}" data-p="1">${whole.map(card).join('')}</td>`; continue; }
+          const c = ls.filter((l) => l.date === dt && l.pair === p && l.hours < 6);
+          const pr = ls.filter((l) => l.date === dt && l.hours < 6).map((l) => l.pair);
+          const hole = !c.length && pr.length && p > Math.min(...pr) && p < Math.max(...pr);
+          h += `<td class="ac ${hole ? 'hole' : ''}" data-g="${g.id}" data-date="${dt}" data-p="${p}">${c.map(card).join('')}${c.length ? '' : `${hole ? '<span class="mk">окно</span>' : ''}<button class="add" data-act="ar-add-at" title="Добавить">+</button>`}</td>`;
+        }
+        h += '</tr>';
+      }
+      h += '</tbody></table></div>';
+      if (probW.length) h += `<div class="card" style="margin-top:10px"><div class="bd">${probW.map((p) => `<div class="prob"><span class="badge ${PK[p.kind][1]}">${PK[p.kind][0]}</span> <b>${DAYS_SHORT[(parseIso(p.date).getDay() + 6) % 7]} ${fmtDM(p.date)}</b> ${esc(p.text)}</div>`).join('')}</div></div>`;
+    }
+    // предметы ↔ нагрузка
+    h += `<div class="card" style="margin-top:12px"><div class="hd"><h3>Предметы: нагрузка и как прошло по бумаге</h3></div><table class="tlist"><thead><tr><th>Предмет</th><th>В год</th><th>Прочитано</th><th></th><th>В нагрузке</th><th>Вёл по бумаге</th><th>Период</th></tr></thead><tbody>
+      ${G0.subjects.map((r) => { const pct = r.hoursYear ? Math.round((100 * r.hours) / r.hoursYear) : 0; return `<tr class="${!r.hours ? 'muted' : ''}"><td><b>${esc(r.subject)}</b>${r.subgroup ? ` <span class="muted">(${r.subgroup} п/г)</span>` : ''}${r.subjectFull !== r.subject ? `<div class="hint">${esc(r.subjectFull)}</div>` : ''}</td><td>${r.hoursYear}</td><td><b>${r.hours}</b></td>
+        <td style="min-width:90px"><div class="pbar"><i style="width:${Math.min(100, pct)}%"></i></div><small class="muted">${pct}%</small></td><td>${esc(r.loadTeachers.join(', ') || 'вакансия')}</td>
+        <td class="${r.teacherMismatch ? 'st-over' : ''}">${r.actualTeachers.map((x) => `${esc(x.name)} <span class="muted">${x.hours} ч</span>`).join(', ') || '—'}${r.teacherMismatch ? ' ⚠' : ''}</td><td class="hint nowrap">${r.first ? `${fmtDM(r.first)} – ${fmtDM(r.last)}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="7" class="muted">Нагрузки у группы нет — загрузите нагрузку из Kundoluk</td></tr>'}
+      </tbody></table>${G0.extra.length ? `<div class="bd"><div class="note warn"><b>По бумаге есть, а в нагрузке нет</b> (часы не засчитываются в «прочитано»): ${G0.extra.map((x) => `${esc(x.subject)} — ${x.hours} ч (${esc(x.teachers.join(', '))})`).join('; ')}. Свяжите со строкой нагрузки во вкладке «Ошибки и сопоставление».</div></div>` : ''}</div>`;
     return h;
   }
 
@@ -164,8 +235,14 @@ export function createArchiveUI(ctx) {
   }
 
   function renderFix() {
-    const u = A().un, gm = G();
+    const u = A().un, gm = G(), cl = A().clashes || [];
     let h = '';
+    const real = cl.filter((x) => x.kind === 'clash'), str = cl.filter((x) => x.kind === 'stream');
+    h += `<div class="card"><div class="hd"><h3>Накладки: преподаватель в одну пару в разных группах</h3></div><div class="bd">
+      ${real.length ? `<p class="hint" style="margin-top:0"><b>${real.length}</b> — одно время по звонкам групп (1 и 2 смена учтены), но разные предметы или разные пары. Обычно это ошибка на бумаге — откройте группу и исправьте пару, группу или преподавателя. Если это действительно одно занятие для нескольких групп — «совместное».</p>
+      <table class="tlist"><thead><tr><th>Дата</th><th>Время</th><th>Преподаватель</th><th>Группы и предметы</th><th></th></tr></thead><tbody>${real.slice(0, 200).map((x) => `<tr><td class="nowrap">${DAYS_SHORT[(parseIso(x.date).getDay() + 6) % 7]} ${fmtDM(x.date)}</td><td class="nowrap">${x.groups.map((gg, i) => `${x.pairs[i]}-я ${x.times[i] ? '(' + x.times[i] + ')' : ''}`).join(' / ')}</td><td>${esc(x.teacher)}</td><td>${x.groups.map((gg, i) => `<b>${esc(gg)}</b>`).join(', ')} <span class="muted">— ${esc(x.subjects.join(' / '))}</span></td><td class="nowrap">${x.groupIds.map((id, i) => `<button class="btn sm ghost" data-act="ar-goto-g" data-id="${id}" data-v="${x.weekId}" title="Открыть неделю группы">${esc(x.groups[i])} →</button>`).join('')}<button class="btn sm ghost" data-act="ar-joint-one" data-v="${x.weekId}" data-ids="${x.ids.join(',')}" title="Это одно занятие для нескольких групп">совместное</button></td></tr>`).join('')}</tbody></table>${real.length > 200 ? '<p class="hint">Показаны первые 200.</p>' : ''}` : '<div class="note ok">Накладок с разными предметами нет.</div>'}
+      ${str.length ? `<div class="note" style="margin-top:10px"><b>${str.length}</b> раз один преподаватель ведёт <b>один и тот же предмет</b> в одну пару у нескольких групп — похоже на поток (группы сидят вместе). Если так и есть — отметьте их совместными: преподавателю часы засчитаются один раз, а не за каждую группу, и это перестанет считаться накладкой. <button class="btn sm primary" data-act="ar-joint-all">Считать все такие совместными</button></div>` : ''}
+    </div></div><div style="height:12px"></div>`;
     h += `<div class="card"><div class="hd"><h3>Преподаватели не найдены в справочнике (${u.teachers.length})</h3></div><div class="bd">
       <p class="hint" style="margin-top:0">Выберите, кто это — соответствие запомнится и применится ко всем неделям архива (и к будущим загрузкам).</p>
       ${u.teachers.length ? `<table class="tlist"><thead><tr><th>Как записан</th><th>Занятий</th><th>Часов</th><th>Это</th><th></th></tr></thead><tbody>${u.teachers.map((x, i) => `<tr><td><b>${esc(x.name)}</b></td><td>${x.count}</td><td>${x.hours}</td><td><select class="inp" id="arm-t${i}">${tOpts('')}</select></td><td><button class="btn sm primary" data-act="ar-map-t" data-i="${i}">Сопоставить</button></td></tr>`).join('')}</tbody></table>` : '<div class="note ok">Все преподаватели найдены.</div>'}</div></div>`;
@@ -288,7 +365,7 @@ export function createArchiveUI(ctx) {
         const body = a === 'ar-ed-del' ? { remove: [el.dataset.id] } : { upsert: [{ id: el.dataset.id || undefined, date: val('date'), pair: +val('pair'), hours: +val('hours'), groupId: val('groupId'), loadRowId: val('loadRowId'), subject: val('subject'), teacherIds: val('teacher') ? [val('teacher')] : [], cancelled: m.querySelector('[name=cancelled]').checked }] };
         if (a === 'ar-ed-save' && !body.upsert[0].groupId) { toast('Выберите группу', 'err'); return true; }
         const r = await act(() => api.archiveEdit(s.weekId, body), a === 'ar-ed-del' ? 'Удалено' : 'Сохранено');
-        if (r) { s.week = r; closeModal(); s.list = await api.archive(); S.load = null; s.rep.sum = null; render(); }
+        if (r) { s.week = r; closeModal(); s.list = await api.archive(); S.load = null; s.rep.sum = null; if (s.tab === 'groups') { s.grp = null; s.groups = null; await load(); } render(); }
         return true;
       }
       case 'ar-map-t': { const x = s.un.teachers[+el.dataset.i]; const to = $('#arm-t' + el.dataset.i).value; if (!to) { toast('Выберите преподавателя'); return true; } const r = await act(() => busy('Пересопоставляю архив…', () => api.archiveMap({ kind: 'teacher', from: x.name, to }))); if (r) { toast(`Готово, изменено занятий: ${r.changed}`); s.un = r.unmatched; s.list = await api.archive(); s.rep.sum = null; render(); } return true; }
@@ -301,6 +378,11 @@ export function createArchiveUI(ctx) {
       case 'ar-xlsx': { const id = el.dataset.id || ''; const o = s.rep.one; const r = await act(() => busy('Готовлю Excel…', () => api.reportXlsx(id, s.rep.from, s.rep.to, id && o ? `Часы_${o.teacher.short}.xlsx` : `Часы_преподавателей_${s.rep.from || ''}_${s.rep.to || ''}.xlsx`))); if (r) download(r.blob, r.name); return true; }
       case 'ar-print': window.print(); return true;
       case 'ar-view': s.view = v; render(); return true;
+      case 'ar-g': s.gid = el.dataset.id; s.grp = null; await load(); render(); return true;
+      case 'ar-gw': s.weekId = v; s.week = null; await load(); render(); return true;
+      case 'ar-goto-g': s.tab = 'groups'; s.gid = el.dataset.id; s.grp = null; s.weekId = v; s.week = null; await load(); render(); return true;
+      case 'ar-joint-one': { const r = await act(() => api.archiveMarkJoint({ items: [{ weekId: v, ids: el.dataset.ids.split(',') }] }), 'Отмечено как совместное'); if (r) { await load(true); render(); } return true; }
+      case 'ar-joint-all': { if (!el.dataset.sure) { el.dataset.sure = 1; el.textContent = 'Точно? Нажмите ещё раз'; return true; } const r = await act(() => busy('Отмечаю…', () => api.archiveMarkJoint({ all: 'stream' }))); if (r) { toast(`Совместными отмечено: ${r.changed}`); await load(true); render(); } return true; }
       case 'ar-add-at': { const td = el.closest('td'); openEdit(null, td.dataset.date, { groupId: td.dataset.g, pair: +td.dataset.p }); return true; }
       case 'ar-fill': openFill(); return true;
       case 'ar-fill-run': { el.disabled = true; const r = await act(() => busy('Заполняю анкеты…', () => api.archiveFillSurveys({ apply: $('#fill-apply').checked, overwrite: $('#fill-over').checked }))); el.disabled = false; if (r) { $('#fill-res').innerHTML = `<div class="note ok">Заполнено анкет: <b>${r.filled}</b>${r.applied ? `, применено ${r.applied}` : ''}${r.reviews ? `, исправлений нагрузки на проверку: <b>${r.reviews}</b> (Справочники → Преподаватели → Анкета и ответы)` : ''}${r.skipped ? `. Не трогали ${r.skipped} — они ответили сами.` : '.'}</div>`; S.survey = null; S.load = null; await ctx.refreshDir(); } return true; }
@@ -331,6 +413,7 @@ export function createArchiveUI(ctx) {
   }
   let qT = null;
   function onInput(el) {
+    if (el.dataset.act === 'ar-gq') { clearTimeout(qT); qT = setTimeout(() => { A().gq = el.value; render(); const x = $('[data-act=ar-gq]'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 200); return true; }
     if (el.dataset.act !== 'ar-rep-q') return false;
     clearTimeout(qT); qT = setTimeout(() => { A().rep.q = el.value; render(); const x = $('[data-act=ar-rep-q]'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 200);
     return true;
@@ -351,7 +434,7 @@ export function createArchiveUI(ctx) {
       const up = [{ ...l, date: td.dataset.date, pair: +td.dataset.p }];
       for (const o of other) up.push({ ...o, date: l.date, pair: l.pair }); // занятое место — меняем местами
       const r = await act(() => api.archiveEdit(s.weekId, { upsert: up }), other.length ? 'Поменяли местами' : 'Перенесено');
-      if (r) { s.week = r; s.list = await api.archive(); render(); }
+      if (r) { s.week = r; s.list = await api.archive(); if (s.tab === 'groups') { s.grp = null; await load(); } render(); }
     });
   }
   installDnd();

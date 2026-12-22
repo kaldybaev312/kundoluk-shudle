@@ -85,6 +85,10 @@ export class HttpApi {
   surveyAdminEdit(token, body) { return this._r('POST', `/api/survey-admin/edit/${token}`, body); }
   archiveFillSurveys(o) { return this._r('POST', '/api/archive/fill-surveys', o || {}); }
   archiveToDraft(w, target, o) { return this._r('POST', `/api/archive/weeks/${w}/to-draft`, { target, ...(o || {}) }); }
+  archiveGroups() { return this._r('GET', '/api/archive/groups'); }
+  archiveGroup(id) { return this._r('GET', `/api/archive/groups/${id}`); }
+  archiveClashes() { return this._r('GET', '/api/archive/clashes'); }
+  archiveMarkJoint(o) { return this._r('POST', '/api/archive/joint', o); }
   attention(w) { return this._r('GET', `/api/weeks/${w}/attention`); }
   journal() { return this._r('GET', '/api/journal'); }
   deleteGroups(ids) { return this._r('POST', '/api/groups/delete', { ids }); }

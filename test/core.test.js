@@ -491,3 +491,39 @@ test('архив → анкеты преподавателей и чернови
   assert.equal(w.draft.length, 4);
   assert.ok(w.draft.every((l) => l.start && g.slots.includes(l.start)));
 });
+
+test('архив: совместные занятия, накладки, вид группы, перенос в черновик без дублей', async () => {
+  const svc = await kdService();
+  const d = await svc.dir();
+  const rows = (await svc.loadRows()).filter((r) => r.source === 'kundoluk' && r.kind === 'lesson' && (r.teacherIds || []).length);
+  const r0 = rows[0];
+  const g1 = d.groups.find((x) => x.id === r0.groupId), g2 = d.groups.find((x) => x.id !== g1.id && x.kundolukId);
+  const t = d.teachers.find((x) => x.id === r0.teacherIds[0]);
+  const S = r0.subjectFull || r0.subject;
+  await svc.archiveImport({ format: 'paper', data: { format: 'schedule-paper/1', groups: { [g1.code]: g1.kundolukId, [g2.code]: g2.kundolukId }, lessons: [
+    { date: '2026-09-14', order: 1, group: g1.code, subject: S, teacher: t.short, hours: 2, jointGroup: g2.code }, // совместное
+    { date: '2026-09-15', order: 1, group: g1.code, subject: S, teacher: t.short, hours: 2 },
+    { date: '2026-09-15', order: 1, group: g2.code, subject: S, teacher: t.short, hours: 2 }, // поток без отметки
+    { date: '2026-09-16', order: 2, group: g1.code, subject: S, teacher: t.short, hours: 2 },
+    { date: '2026-09-16', order: 2, group: g2.code, subject: 'Совсем другой предмет', teacher: t.short, hours: 2 }, // накладка
+    { date: '2026-09-17', order: 1, group: g1.code, subject: S, teacher: t.short, hours: 2 },
+    { date: '2026-09-17', order: 3, group: g1.code, subject: S, teacher: t.short, hours: 2 }, // окно
+  ] } });
+  const cl = await svc.archiveClashes();
+  assert.deepEqual(cl.map((x) => x.kind).sort(), ['clash', 'stream']);
+  const gv = await svc.archiveGroup(g1.id);
+  assert.ok(gv.problems.some((p) => p.kind === 'window'));
+  assert.ok(gv.problems.some((p) => p.kind === 'teacher'));
+  assert.equal(gv.subjects.find((x) => x.rowId === r0.id).hours, 10);
+  // поток → совместное: преподавателю один раз
+  const before = (await svc.teacherLessons(t.id)).hours;
+  await svc.archiveMarkJoint({ all: 'stream' });
+  assert.equal((await svc.teacherLessons(t.id)).hours, before - 2);
+  assert.equal((await svc.archiveClashes()).filter((x) => x.kind === 'stream').length, 0);
+  // в черновик: совместное не дублируется
+  await svc.archiveToDraft('2026-09-14', '2027-02-01');
+  const w = await svc.getWeek('2027-02-01');
+  const mon = w.draft.filter((l) => l.day === 0);
+  assert.equal(mon.filter((l) => l.groupId === g1.id).length, 1);
+  assert.equal(mon.filter((l) => l.groupId === g2.id).length, 1);
+});

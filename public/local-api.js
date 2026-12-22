@@ -101,6 +101,10 @@ export class LocalApi {
   surveyAdminEdit() { throw new Error('В демо-версии анкет нет'); }
   archiveFillSurveys(o) { return this.svc.archiveFillSurveys(o); }
   archiveToDraft(w, target, o) { return this.svc.archiveToDraft(w, target, o); }
+  archiveGroups() { return this.svc.archiveGroups(); }
+  archiveGroup(id) { return this.svc.archiveGroup(id); }
+  archiveClashes() { return this.svc.archiveClashes(); }
+  archiveMarkJoint(o) { return this.svc.archiveMarkJoint(o); }
   attention(w) { return this.svc.attention(w); }
   journal() { return this.svc.journal(); }
   deleteGroups(ids) { return this.svc.deleteGroups(ids); }
