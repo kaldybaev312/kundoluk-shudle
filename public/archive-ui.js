@@ -18,6 +18,8 @@ export function createArchiveUI(ctx) {
 
   async function load(force) {
     const a = A();
+    // после загрузки/правок всё, что посчитано по архиву, считаем заново
+    if (force) { a.groups = null; a.grp = null; a.un = null; a.clashes = null; a.sug = null; a.rep.sum = null; a.rep.one = null; }
     if (!a.list || force) a.list = await api.archive();
     if (a.tab === 'week' && a.weekId && (!a.week || a.week.weekId !== a.weekId || force)) a.week = await api.archiveWeek(a.weekId);
     if (a.tab === 'fix' && (!a.un || force)) { a.un = await api.archiveUnmatched(); a.clashes = await api.archiveClashes(); a.clashN = a.clashes.filter((x) => x.kind === 'clash').length; }
@@ -76,13 +78,15 @@ export function createArchiveUI(ctx) {
       h += `<tr class="${a.gid === g.id ? 'sel' : ''}" data-act="ar-g" data-id="${g.id}" style="cursor:pointer"><td><b>${esc(g.code)}</b></td><td>${g.hours} ч</td><td>${g.bad ? `<span class="badge warn" title="Занятий с ошибками">${g.bad}</span>` : ''}</td></tr>`;
     }
     h += `</tbody></table></div><div class="ar-detail">${a.grp ? renderGroupOne() : ''}</div></div>`;
+    const raw = a.groups.filter((g) => g.raw);
+    if (raw.length) h = `<div class="note warn" style="margin-bottom:10px"><b>${raw.length} из ${a.groups.length} групп архива нет в справочнике</b>, поэтому у занятий нет преподавателя и связи с нагрузкой, а часы не засчитываются. Загрузите группы, преподавателей и нагрузку из Kundoluk (кнопка «Kundoluk» вверху → «Загрузить из Kundoluk» или Справочники → Kundoluk и данные) — архив пересвяжется сам. Если группа в Kundoluk называется иначе — сопоставьте её во вкладке «Ошибки и сопоставление». <button class="btn sm" data-act="ar-rematch">⟳ Пересвязать сейчас</button></div>` + h;
     return h;
   }
   function renderGroupOne() {
     const a = A(), G0 = a.grp, g = G0.group, tm = T();
     const rowsById = new Map(((S.load && S.load.rows) || []).map((r) => [r.id, r]));
     const w = a.week && a.week.weekId === a.weekId ? a.week : null;
-    const ls = w ? w.lessons.filter((l) => l.groupId === g.id) : [];
+    const ls = w ? w.lessons.filter((l) => (String(g.id).startsWith('raw:') ? !l.groupId && l.group === g.code : l.groupId === g.id)) : [];
     const maxP = Math.max(4, ...ls.map((l) => l.pair || 0));
     const PK = { window: ['окно', 'warn'], late: ['не с 1-й пары', 'info'], double: ['два занятия сразу', 'err'], teacher: ['накладка', 'err'], stream: ['поток?', 'info'], noTeacher: ['нет преподавателя', 'warn'] };
     const probW = G0.problems.filter((p) => w && p.date >= w.weekId && p.date <= addDays(w.weekId, 6));
@@ -243,6 +247,9 @@ export function createArchiveUI(ctx) {
       <table class="tlist"><thead><tr><th>Дата</th><th>Время</th><th>Преподаватель</th><th>Группы и предметы</th><th></th></tr></thead><tbody>${real.slice(0, 200).map((x) => `<tr><td class="nowrap">${DAYS_SHORT[(parseIso(x.date).getDay() + 6) % 7]} ${fmtDM(x.date)}</td><td class="nowrap">${x.groups.map((gg, i) => `${x.pairs[i]}-я ${x.times[i] ? '(' + x.times[i] + ')' : ''}`).join(' / ')}</td><td>${esc(x.teacher)}</td><td>${x.groups.map((gg, i) => `<b>${esc(gg)}</b>`).join(', ')} <span class="muted">— ${esc(x.subjects.join(' / '))}</span></td><td class="nowrap">${x.groupIds.map((id, i) => `<button class="btn sm ghost" data-act="ar-goto-g" data-id="${id}" data-v="${x.weekId}" title="Открыть неделю группы">${esc(x.groups[i])} →</button>`).join('')}<button class="btn sm ghost" data-act="ar-joint-one" data-v="${x.weekId}" data-ids="${x.ids.join(',')}" title="Это одно занятие для нескольких групп">совместное</button></td></tr>`).join('')}</tbody></table>${real.length > 200 ? '<p class="hint">Показаны первые 200.</p>' : ''}` : '<div class="note ok">Накладок с разными предметами нет.</div>'}
       ${str.length ? `<div class="note" style="margin-top:10px"><b>${str.length}</b> раз один преподаватель ведёт <b>один и тот же предмет</b> в одну пару у нескольких групп — похоже на поток (группы сидят вместе). Если так и есть — отметьте их совместными: преподавателю часы засчитаются один раз, а не за каждую группу, и это перестанет считаться накладкой. <button class="btn sm primary" data-act="ar-joint-all">Считать все такие совместными</button></div>` : ''}
     </div></div><div style="height:12px"></div>`;
+    if (u.groups.length) h += `<div class="card"><div class="hd"><h3>Группы не найдены в справочнике (${u.groups.length})</h3></div><div class="bd">
+      <p class="hint" style="margin-top:0">${S.dir.groups.length ? 'Выберите, какая это группа в справочнике — запомнится для всех недель.' : 'В справочнике пока нет групп — загрузите их из Kundoluk, архив пересвяжется сам.'}</p>
+      <table class="tlist"><thead><tr><th>Как записана</th><th>Занятий</th><th>Это</th><th></th></tr></thead><tbody>${u.groups.map((x, i) => `<tr><td><b>${esc(x.name)}</b></td><td>${x.count}</td><td>${S.dir.groups.length ? `<select class="inp" id="arm-g${i}"><option value="">—</option>${gOpts('')}</select>` : '—'}</td><td>${S.dir.groups.length ? `<button class="btn sm primary" data-act="ar-map-g" data-i="${i}">Сопоставить</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div><div style="height:12px"></div>`;
     h += `<div class="card"><div class="hd"><h3>Преподаватели не найдены в справочнике (${u.teachers.length})</h3></div><div class="bd">
       <p class="hint" style="margin-top:0">Выберите, кто это — соответствие запомнится и применится ко всем неделям архива (и к будущим загрузкам).</p>
       ${u.teachers.length ? `<table class="tlist"><thead><tr><th>Как записан</th><th>Занятий</th><th>Часов</th><th>Это</th><th></th></tr></thead><tbody>${u.teachers.map((x, i) => `<tr><td><b>${esc(x.name)}</b></td><td>${x.count}</td><td>${x.hours}</td><td><select class="inp" id="arm-t${i}">${tOpts('')}</select></td><td><button class="btn sm primary" data-act="ar-map-t" data-i="${i}">Сопоставить</button></td></tr>`).join('')}</tbody></table>` : '<div class="note ok">Все преподаватели найдены.</div>'}</div></div>`;
@@ -351,7 +358,7 @@ export function createArchiveUI(ctx) {
   async function onAct(a, el) {
     const s = A(), v = el.dataset.v;
     switch (a) {
-      case 'ar-tab': s.tab = v; await load(); render(); return true;
+      case 'ar-tab': s.tab = v; await load(true); render(); return true;
       case 'ar-open': if (!v) return true; s.tab = 'week'; s.weekId = v; s.week = null; await load(); render(); return true;
       case 'ar-kd': openKd(); return true;
       case 'ar-kd-run': await runKd(); return true;
@@ -369,8 +376,9 @@ export function createArchiveUI(ctx) {
         return true;
       }
       case 'ar-map-t': { const x = s.un.teachers[+el.dataset.i]; const to = $('#arm-t' + el.dataset.i).value; if (!to) { toast('Выберите преподавателя'); return true; } const r = await act(() => busy('Пересопоставляю архив…', () => api.archiveMap({ kind: 'teacher', from: x.name, to }))); if (r) { toast(`Готово, изменено занятий: ${r.changed}`); s.un = r.unmatched; s.list = await api.archive(); s.rep.sum = null; render(); } return true; }
+      case 'ar-map-g': { const x = s.un.groups[+el.dataset.i]; const to = $('#arm-g' + el.dataset.i).value; if (!to) { toast('Выберите группу'); return true; } const r = await act(() => busy('Пересвязываю архив…', () => api.archiveMap({ kind: 'group', from: x.name, to }))); if (r) { toast(`Готово, изменено занятий: ${r.changed}`); await load(true); render(); } return true; }
       case 'ar-map-s': { const x = s.un.subjects[+el.dataset.i]; const to = $('#arm-s' + el.dataset.i).value; if (!to) { toast('Выберите строку нагрузки'); return true; } const r = await act(() => busy('Пересопоставляю архив…', () => api.archiveMap({ kind: 'subject', from: x.subject, to, groupId: x.groupId }))); if (r) { toast(`Готово, изменено занятий: ${r.changed}`); s.un = r.unmatched; s.list = await api.archive(); S.load = null; render(); } return true; }
-      case 'ar-rematch': { const r = await act(() => busy('Пересопоставляю…', () => api.archiveRematch())); if (r) { toast(`Изменено занятий: ${r.changed}`); s.un = r.unmatched; s.list = await api.archive(); render(); } return true; }
+      case 'ar-rematch': { const r = await act(() => busy('Пересвязываю…', () => api.archiveRematch())); if (r) { toast(`Изменено занятий: ${r.changed}`); s.un = r.unmatched; s.grp = null; s.gid = null; await load(true); render(); } return true; }
       case 'ar-repl': { const body = { from: $('#arr-from').value, to: $('#arr-to').value, groupId: $('#arr-g').value || undefined, dateFrom: $('#arr-df').value || undefined, dateTo: $('#arr-dt').value || undefined }; if (!body.from || !body.to || body.from === body.to) { toast('Выберите, кого и кем заменить', 'err'); return true; } const r = await act(() => api.archiveReplaceTeacher(body)); if (r) { toast(`Заменено в ${r.changed} занятиях`); await load(true); render(); } return true; }
       case 'ar-sug-all': $$('[data-sug]:not(:disabled)').forEach((x) => (x.checked = true)); return true;
       case 'ar-sug-apply': { const ids = $$('[data-sug]:checked').map((x) => x.dataset.sug); if (!ids.length) { toast('Отметьте пункты'); return true; } const r = await act(() => api.archiveApplySuggest(ids)); if (r) { toast(`Применено: ${r.applied}`); s.sug = null; await ctx.refreshDir(); await load(true); render(); } return true; }
@@ -427,7 +435,7 @@ export function createArchiveUI(ctx) {
       if (!dragId) return; const td = e.target.closest && e.target.closest('td.ac'); if (!td) return; e.preventDefault();
       const s = A(), l = s.week.lessons.find((x) => x.id === dragId); dragId = null; td.classList.remove('drop');
       if (!l) return;
-      const sameGroup = td.dataset.g === l.groupId || s.week.lessons.some((x) => x.jointOf === l.id && x.groupId === td.dataset.g);
+      const sameGroup = td.dataset.g === (l.groupId || 'raw:' + l.group) || s.week.lessons.some((x) => x.jointOf === l.id && x.groupId === td.dataset.g);
       if (!sameGroup) { toast('Переносить можно в пределах своей группы (дата и пара). Группу меняйте в карточке занятия.', 'warn'); return; }
       if (l.date === td.dataset.date && l.pair === +td.dataset.p) return;
       const other = s.week.lessons.filter((x) => !x.jointOf && x.groupId === l.groupId && x.date === td.dataset.date && x.pair === +td.dataset.p && x.id !== l.id);

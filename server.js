@@ -229,8 +229,8 @@ api.post('/directory/merge-teachers', h((req) => svc.mergeTeachers(req.body.from
 api.put('/settings', h((req) => svc.saveSettings(req.body || {})));
 
 // данные, полученные браузером через мост
-api.post('/kundoluk/directory', h((req) => svc.applyKundolukDirectory(req.body || {})));
-api.post('/kundoluk/load', h(async (req) => { const r = await svc.importKundolukLoad(req.body || {}); svc._log('kundoluk', `Нагрузка из Kundoluk: ${r.groups} групп, ${r.rows} строк`); return r; }));
+api.post('/kundoluk/directory', h(async (req) => { const r = await svc.applyKundolukDirectory(req.body || {}); await svc.archiveAutoRematch().catch(() => null); return r; }));
+api.post('/kundoluk/load', h(async (req) => { const r = await svc.importKundolukLoad(req.body || {}); await svc.archiveAutoRematch().catch(() => null); svc._log('kundoluk', `Нагрузка из Kundoluk: ${r.groups} групп, ${r.rows} строк`); return r; }));
 api.post('/kundoluk/weeks', h((req) => svc.applyKundolukWeeks(req.body || {})));
 api.post('/graph/from-kundoluk', h((req) => svc.graphFromKundoluk(req.body.types)));
 api.post('/weeks/:w/apply-graph', h((req) => svc.applyGraphToWeek(req.params.w)));

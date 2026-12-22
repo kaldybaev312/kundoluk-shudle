@@ -86,7 +86,7 @@ export class HttpApi {
   archiveFillSurveys(o) { return this._r('POST', '/api/archive/fill-surveys', o || {}); }
   archiveToDraft(w, target, o) { return this._r('POST', `/api/archive/weeks/${w}/to-draft`, { target, ...(o || {}) }); }
   archiveGroups() { return this._r('GET', '/api/archive/groups'); }
-  archiveGroup(id) { return this._r('GET', `/api/archive/groups/${id}`); }
+  archiveGroup(id) { return this._r('GET', `/api/archive/groups/${encodeURIComponent(id)}`); }
   archiveClashes() { return this._r('GET', '/api/archive/clashes'); }
   archiveMarkJoint(o) { return this._r('POST', '/api/archive/joint', o); }
   attention(w) { return this._r('GET', `/api/weeks/${w}/attention`); }

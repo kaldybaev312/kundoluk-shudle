@@ -527,3 +527,18 @@ test('архив: совместные занятия, накладки, вид 
   assert.equal(mon.filter((l) => l.groupId === g1.id).length, 1);
   assert.equal(mon.filter((l) => l.groupId === g2.id).length, 1);
 });
+
+test('архив загружен раньше справочника — пересвязывается сам; группы без справочника видны', async () => {
+  const svc = await kdService();
+  const full = await svc.dir();
+  const g = full.groups.find((x) => x.kundolukId), t = full.teachers[0];
+  await svc.store.set('dir', { ...full, groups: [], teachers: [] });
+  await svc.archiveImport({ format: 'paper', data: { format: 'schedule-paper/1', groups: { [g.code]: g.kundolukId }, lessons: [{ date: '2026-09-15', order: 1, group: g.code, subject: 'Что-то', teacher: t.short, hours: 2 }] } });
+  const gs = await svc.archiveGroups();
+  assert.equal(gs[0].id, 'raw:' + g.code, 'видна как «нет в справочнике»');
+  assert.equal((await svc.archiveGroup('raw:' + g.code)).lessons.length, 1);
+  await svc.store.set('dir', full);
+  const l = await svc.archiveList();
+  assert.equal(l.total.noGroup, 0, 'пересвязано после загрузки справочника');
+  assert.equal((await svc.archiveWeek('2026-09-14')).lessons[0].groupId, g.id);
+});
