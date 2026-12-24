@@ -43,6 +43,8 @@ export class HttpApi {
   kundolukWeeks(data) { return this._r('POST', '/api/kundoluk/weeks', data); }
   graphFromKundoluk(types) { return this._r('POST', '/api/graph/from-kundoluk', { types }); }
   applyGraph(w) { return this._r('POST', `/api/weeks/${w}/apply-graph`); }
+  paintGraph(o) { return this._r('POST', '/api/graph/paint', o); }
+  simulate(w, what) { return this._r('POST', `/api/weeks/${w}/simulate`, what || {}); }
   forecast(w, g) { return this._r('GET', `/api/weeks/${w}/forecast/${g}`); }
   substitutes(w, id) { return this._r('GET', `/api/weeks/${w}/lessons/${id}/substitutes`); }
   setSubstitute(w, id, teacherId) { return this._r('POST', `/api/weeks/${w}/lessons/${id}/substitute`, { teacherId }); }

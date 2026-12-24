@@ -4,7 +4,7 @@
   "description": "Kundoluk+ · Расписание: черновик/публикация, импорт Excel, нагрузка, автогенерация",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/relay.test.js test/core.test.js",
+    "test": "node --test test/relay.test.js test/core.test.js test/plan.test.js",
     "build:demo": "esbuild public/demo-entry.js --bundle --format=iife --minify --outfile=dist/demo.js"
   },
   "author": "",

@@ -244,6 +244,8 @@ api.post('/kundoluk/directory', h(async (req) => { const r = await svc.applyKund
 api.post('/kundoluk/load', h(async (req) => { const r = await svc.importKundolukLoad(req.body || {}); await svc.archiveAutoRematch().catch(() => null); svc._log('kundoluk', `Нагрузка из Kundoluk: ${r.groups} групп, ${r.rows} строк`); return r; }));
 api.post('/kundoluk/weeks', h((req) => svc.applyKundolukWeeks(req.body || {})));
 api.post('/graph/from-kundoluk', h((req) => svc.graphFromKundoluk(req.body.types)));
+api.post('/graph/paint', h((req) => svc.paintGraph(req.body || {})));
+api.post('/weeks/:w/simulate', h((req) => svc.simulate(req.params.w, req.body || {})));
 api.post('/weeks/:w/apply-graph', h((req) => svc.applyGraphToWeek(req.params.w)));
 api.get('/weeks/:w/forecast/:g', h((req) => svc.forecast(req.params.w, req.params.g)));
 api.get('/weeks/:w/lessons/:id/substitutes', h((req) => svc.substitutes(req.params.w, req.params.id)));

@@ -50,6 +50,8 @@ export class LocalApi {
   kundolukWeeks(d) { return this.svc.applyKundolukWeeks(d); }
   graphFromKundoluk(t) { return this.svc.graphFromKundoluk(t); }
   applyGraph(w) { return this.svc.applyGraphToWeek(w); }
+  paintGraph(o) { return this.svc.paintGraph(o); }
+  simulate(w, what) { return this.svc.simulate(w, what || {}); }
   forecast(w, g) { return this.svc.forecast(w, g); }
   substitutes(w, id) { return this.svc.substitutes(w, id); }
   setSubstitute(w, id, t) { return this.svc.setSubstitute(w, id, t); }

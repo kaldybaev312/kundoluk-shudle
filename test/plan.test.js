@@ -1,0 +1,197 @@
+// Рабочие недели, лимиты дня, планы П/О и П/П, симуляция года и правки черновика. Все данные вымышлены.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { generate } from '../lib/solver.js';
+import { validate } from '../lib/validate.js';
+import { dayStatus, dayLimits, workDaysOf, trainingPlan, paintWeeks, weekKind, practiceEnd, PRESETS } from '../lib/calendar.js';
+import { computeNeeds, eduYearBounds } from '../lib/needs.js';
+import { weekRoom, trimToRoom, topUpDays, fitsFullDays, simulateYear } from '../lib/plan.js';
+import { ScheduleService } from '../lib/service.js';
+import { MemoryStore } from '../lib/stores.js';
+import { isoDate } from '../lib/util.js';
+
+const S1 = ['08:00', '09:30', '11:00', '12:30'], E1 = ['09:20', '10:50', '12:20', '13:50'];
+const grp = (id, x = {}) => ({ id, code: id, slots: S1, ends: E1, offDays: [], ...x });
+const tch = (id, x = {}) => ({ id, short: id, ...x });
+const row = (id, g, t, count, x = {}) => ({ id, groupId: g, subject: id, subjectFull: id, kind: 'lesson', teacherIds: [t], need: { count, unit: 'pair' }, ...x });
+const perDay = (lessons, gid) => [0, 1, 2, 3, 4, 5].map((d) => lessons.filter((l) => l.groupId === gid && l.day === d && !l.allDay).map((l) => S1.indexOf(l.start)).sort((a, b) => a - b));
+const holes = (idx) => (idx.length ? idx[idx.length - 1] - idx[0] + 1 - idx.length : 0);
+const WK = '2026-10-05'; // понедельник
+
+test('генератор: любое число пар — без окон и не больше 4 в день, ничего не теряется', () => {
+  for (let n = 1; n <= 26; n++) {
+    const load = [];
+    for (let k = 0; k < n; k++) { const s = 'П' + (k % 6); const r = load.find((x) => x.id === s); if (r) r.need.count++; else load.push(row(s, 'Г', 'Т' + (k % 6), 1)); }
+    const r = generate({ load, dir: { groups: [grp('Г')], teachers: [0, 1, 2, 3, 4, 5].map((i) => tch('Т' + i)) }, settings: { minPairsPerDay: 3, maxPairsPerDay: 4 }, options: { iterations: 1500 } });
+    const un = r.unplaced.reduce((a, u) => a + u.count, 0), pd = perDay(r.lessons, 'Г');
+    assert.equal(r.lessons.length + un, n, `пар ${n}: потерь нет`);
+    assert.ok(pd.every((x) => x.length <= 4 && holes(x) === 0), `пар ${n}: ${JSON.stringify(pd)}`);
+    if (n <= 24 && ![1, 2, 5].includes(n)) assert.ok(pd.every((x) => !x.length || x.length >= 3), `пар ${n}: дни по 3–4`);
+    if (n <= 20) assert.equal(un, 0, `пар ${n}: всё поместилось`);
+  }
+});
+
+test('генератор: закреплённая 3-я пара не даёт окна; занятый преподаватель → «не поместилось», а не окно', () => {
+  const lock = { id: 'L1', groupId: 'Г', day: 2, start: '11:00', end: '12:20', subject: 'А', teacherIds: ['Т1'], locked: true, loadRowId: 'А' };
+  const r = generate({ lessons: [lock], load: [row('А', 'Г', 'Т1', 3), row('Б', 'Г', 'Т2', 3)], dir: { groups: [grp('Г')], teachers: [tch('Т1'), tch('Т2')] }, settings: {}, options: { iterations: 3000 } });
+  assert.ok(r.lessons.some((l) => l.id === 'L1' && l.day === 2 && l.start === '11:00'), 'закреплённый урок на месте');
+  assert.ok(perDay(r.lessons, 'Г').every((x) => holes(x) === 0));
+  // преподаватель приходит только на 1-ю и 4-ю пару — подряд не поставить
+  const av = [0, 1, 2, 3, 4, 5].map((d) => (d === 0 ? { from: '12:30', to: '13:50' } : 'off'));
+  const r2 = generate({ load: [row('В', 'Г', 'Т3', 2)], dir: { groups: [grp('Г')], teachers: [tch('Т3', { avail: av })] }, settings: {}, options: { iterations: 1000 } });
+  assert.ok(perDay(r2.lessons, 'Г').every((x) => holes(x) === 0));
+  assert.ok(r2.unplaced.length && /преподаватель|окна/.test(r2.unplaced[0].reason), 'причина указана');
+});
+
+test('рабочая неделя: общая → по курсу → правило → группа; рабочая суббота; сокращённый день', () => {
+  const g = grp('Г', { courseManual: 'c2' });
+  const s = { workDays: [0, 1, 2, 3, 4], workDaysByCourse: { c1: [0, 1, 2] } };
+  assert.deepEqual(workDaysOf(g, s), [0, 1, 2, 3, 4]);
+  assert.deepEqual(workDaysOf({ ...g, courseManual: 'c1' }, s), [0, 1, 2]);
+  assert.deepEqual(workDaysOf({ ...g, courseManual: 'c1', ruleWorkDays: [3] }, s), [3]);
+  assert.deepEqual(workDaysOf({ ...g, ruleWorkDays: [3], workDays: [0, 5] }, s), [0, 5]);
+  assert.equal(dayStatus(g, '2026-10-10', s), 'off', 'суббота — не учебная');
+  const sp = { ...s, specialDays: [{ from: '2026-10-10', to: '2026-10-10', kind: 'work' }, { from: '2026-10-06', to: '2026-10-06', kind: 'short', maxPairs: 2 }] };
+  assert.equal(dayStatus(g, '2026-10-10', sp), 'study', 'рабочая суббота');
+  assert.deepEqual(dayLimits(g, '2026-10-06', sp), { min: 2, max: 2, short: true });
+  assert.deepEqual(dayLimits(g, '2026-10-10', { maxPairsPerDay: 4, minPairsPerDay: 3, maxPairsByDay: [0, 0, 0, 0, 0, 3] }), { min: 3, max: 3, short: false });
+  // каникулы только одному курсу
+  const h = { holidays: [{ from: '2026-10-05', to: '2026-10-10', scope: 'c1' }] };
+  assert.equal(dayStatus(g, WK, h), 'study'); assert.equal(dayStatus({ ...g, courseManual: 'c1' }, WK, h), 'holiday');
+});
+
+test('вместимость недели: лишнее урезается по отставанию, 5 пар добираются до 6', () => {
+  const g = grp('Г');
+  const s = { minPairsPerDay: 3, maxPairsPerDay: 4, workDays: [0, 1, 2, 3, 4] };
+  const room = weekRoom(g, WK, s);
+  assert.equal(room.study.length, 5);
+  const rows = [row('А', 'Г', 'Т', 14, { need: { count: 14, unit: 'pair', lag: 6, perWeek: 14 } }), row('Б', 'Г', 'Т', 10, { need: { count: 10, unit: 'pair', lag: 0, perWeek: 10 } })];
+  const cut = trimToRoom(rows, room);
+  assert.deepEqual(cut.map((x) => [x.rowId, x.by]), [['Б', 4]]);
+  assert.ok(!fitsFullDays(5, room.limits) && fitsFullDays(6, room.limits) && fitsFullDays(7, room.limits));
+  const five = [row('А', 'Г', 'Т', 3, { need: { count: 3, unit: 'pair', remaining: 20 } }), row('Б', 'Г', 'Т', 2, { need: { count: 2, unit: 'pair', remaining: 60 } })];
+  assert.deepEqual(topUpDays(five, room).map((x) => [x.rowId, x.by]), [['Б', 1]]);
+  const last = [row('А', 'Г', 'Т', 2, { need: { count: 2, unit: 'pair', remaining: 4 } })];
+  assert.deepEqual(topUpDays(last, room), [], 'часов больше нет — короткий день остаётся');
+});
+
+test('план П/О: только в разрешённые дни, ровно столько дней в неделю', () => {
+  const g = grp('Г', { training: [{ id: 'x', from: '2026-10-05', to: '2026-10-31', days: [1, 3], perWeek: 2 }, { id: 'y', from: '2026-11-02', to: '2026-11-30', days: [], perWeek: 0 }] });
+  assert.deepEqual(trainingPlan(g, WK, {}), { days: [1, 3], perWeek: 2, own: true });
+  const r = { id: 'ПО', groupId: 'Г', subject: 'П/О', kind: 'training', teacherIds: ['М'], hoursYear: 200, source: 'kundoluk' };
+  const n = (wk) => computeNeeds([r], wk, { settings: {}, groups: new Map([['Г', g]]) }).get('ПО');
+  assert.equal(n(WK).count, 2); assert.equal(n('2026-11-02').count, 0);
+  const room = weekRoom(g, WK, {});
+  const res = generate({ load: [{ ...r, need: { count: 2, unit: 'day' } }, row('А', 'Г', 'Т', 6)], dir: { groups: [{ ...g, limits: room.limits, trainDays: room.trainDays }], teachers: [tch('М'), tch('Т')] }, settings: {}, options: { iterations: 1000 } });
+  assert.deepEqual(res.lessons.filter((l) => l.allDay).map((l) => l.day).sort(), [1, 3]);
+  const c = validate([{ id: 'q', groupId: 'Г', day: 0, allDay: true, kind: 'training', subject: 'П/О', teacherIds: ['М'] }], { groups: [g], teachers: [tch('М')] }, {}, WK);
+  assert.ok(c.some((x) => /по плану — Вт, Чт/.test(x.msg)));
+});
+
+test('график П/П: закрасить недели, вернуть учёбу, посчитать конец по часам', () => {
+  let g = grp('Г');
+  g = { ...g, practice: paintWeeks(g, ['2026-10-05', '2026-10-12', '2026-10-19'], 'mt') };
+  assert.equal(g.practice.length, 1, 'соседние недели — один период');
+  assert.deepEqual([g.practice[0].from, g.practice[0].to], ['2026-10-05', '2026-10-24']);
+  assert.equal(weekKind(g, '2026-10-12'), 'mt');
+  g = { ...g, practice: paintWeeks(g, ['2026-10-12'], 'study') };
+  assert.deepEqual(['2026-10-05', '2026-10-12', '2026-10-19'].map((w) => weekKind(g, w)), ['mt', 'study', 'mt']);
+  const kd = grp('К', { practice: [{ id: 'k', from: WK, to: '2026-10-10', days: [0, 1, 2, 3, 4, 5], source: 'kundoluk' }] });
+  assert.equal(weekKind({ ...kd, practice: paintWeeks(kd, [WK], 'study') }, WK), 'study', 'ручное важнее Kundoluk');
+  assert.deepEqual(practiceEnd(grp('Г', { dayHours: 6 }), WK, PRESETS.mt, 48), { to: '2026-10-15', days: 8, hours: 48 });
+});
+
+test('симуляция года: успевает — не успевает — после урезания недели', () => {
+  const mk = (hours) => [1, 2, 3, 4].map((i) => ({ id: 'R' + i, groupId: 'Г', subject: 'П' + i, kind: 'lesson', teacherIds: ['Т'], hoursYear: hours, source: 'kundoluk' }));
+  const run = (hours, settings = {}, loss = 0) => simulateYear({ rows: mk(hours), groups: [grp('Г')], teachers: [tch('Т', { maxPerDay: 4 })], weekId: '2027-01-11', taught: new Map(), settings: { holidays: [{ from: '2027-03-22', to: '2027-03-27' }], minPairsPerDay: 3, maxPairsPerDay: 4, ...settings }, loss });
+  const ok = run(150);
+  assert.equal(ok.groups[0].status, 'ok'); assert.equal(ok.groups[0].left, 0); assert.ok(ok.groups[0].finish);
+  assert.ok(ok.groups[0].weeks.every((w) => w.pairs <= w.room), 'не больше вместимости');
+  const late = run(330);
+  assert.equal(late.groups[0].status, 'late'); assert.ok(late.groups[0].left > 0 && late.groups[0].tips.length);
+  assert.ok(run(230).groups[0].left < run(230, { workDays: [0, 1, 2] }).groups[0].left, 'меньше учебных дней — больше остаётся');
+  assert.equal(run(150, {}, 0.1).groups[0].left, 0, 'сорванные 10 % догоняются');
+  assert.equal(ok.groups[0].weeks.find((w) => w.weekId === '2027-03-22').pairs, 0, 'в каникулы занятий нет');
+});
+
+test('свой учебный год: курс и группа важнее дат Kundoluk', () => {
+  const b = eduYearBounds('2026-12-14', { yearEnd: '2027-06-30', endMD: '05-31', startMD: '09-14' });
+  assert.deepEqual([isoDate(b.start), isoDate(b.end)], ['2026-09-14', '2027-05-31']);
+});
+
+const service = async () => {
+  const s = new ScheduleService(new MemoryStore());
+  await s.saveSettings({ kundolukMaster: false });
+  await s.saveDirectory({ groups: [grp('G1', { code: 'АА-1' }), grp('G2', { code: 'ББ-2' })], teachers: [tch('T1', { short: 'Первый А.' }), tch('T2', { short: 'Второй Б.' })] });
+  return s;
+};
+const les = (id, g, day, i, x = {}) => ({ id, groupId: g, day, start: S1[i], end: E1[i], pair: i + 1, subject: 'Физика', subjectFull: 'Физика', kind: 'lesson', teacherIds: ['T1'], room: '', subgroup: 0, ...x });
+
+test('правка урока: «не проведён» и замена не теряются; закреплённое место не занять', async () => {
+  const s = await service();
+  await s.applyGenerated(WK, [les('a', 'G1', 0, 0), les('b', 'G1', 0, 1, { locked: true }), les('c', 'G2', 1, 0)]);
+  await s.cancelLesson(WK, 'a', 'болезнь');
+  await s.setSubstitute(WK, 'c', 'T2');
+  let w = (await s.getWeek(WK)).draft;
+  await s.upsertLesson(WK, { ...w.find((l) => l.id === 'a'), room: '12' });
+  await s.upsertLesson(WK, { ...w.find((l) => l.id === 'c'), room: '14' });
+  w = (await s.getWeek(WK)).draft;
+  assert.equal(w.find((l) => l.id === 'a').cancelled.reason, 'болезнь');
+  assert.deepEqual(w.find((l) => l.id === 'c').substituteFor, ['T1']);
+  await assert.rejects(s.moveLesson(WK, 'a', { day: 0, start: S1[1] }), /закреплён/);
+});
+
+test('копия и подготовка недели: по плану, закреплённое остаётся, каникулы пропускаются', async () => {
+  const s = await service();
+  await s.applyGenerated(WK, [les('a', 'G1', 0, 0, { cancelled: { reason: 'x' } }), les('b', 'G1', 0, 1, { teacherIds: ['T2'], substituteFor: ['T1'] }), les('c', 'G1', 0, 2)]);
+  const next = '2026-10-12';
+  await s.applyGenerated(next, [les('z', 'G1', 0, 1, { locked: true, subject: 'Химия' })]);
+  await s.copyWeek(WK, next, 'draft');
+  const w = (await s.getWeek(next)).draft;
+  assert.ok(w.some((l) => l.id === 'z' && l.subject === 'Химия'), 'закреплённый урок не тронут');
+  assert.ok(w.every((l) => !l.cancelled && !l.substituteFor), 'отмены и замены не копируются');
+  assert.deepEqual(w.filter((l) => l.id !== 'z').map((l) => l.start).sort(), [S1[0], S1[2]]);
+  // прошлая неделя пустая (каникулы) — основа берётся из последней недели с уроками
+  await s.deriveLoad(WK, ['G1']);
+  const r = await s.prepareWeek('2026-10-26', { basis: 'prev' });
+  assert.ok(r.lessons >= 3 && !r.skipped);
+});
+
+test('настройки: пустое число не становится нулём, ошибка понятна; скрытую группу нагрузка не возвращает', async () => {
+  const s = await service();
+  await s.saveSettings({ maxPairsPerDay: '', hoursPerPair: '2' });
+  assert.equal((await s.settings()).maxPairsPerDay, 4);
+  await assert.rejects(s.saveSettings({ maxPairsPerDay: 0 }), /от 1 до 8/);
+  await assert.rejects(s.saveSettings({ minPairsPerDay: 5 }), /больше максимума/);
+  await assert.rejects(s.saveSettings({ holidays: [{ from: '2026-10-10', to: '2026-10-01', name: 'Осень' }] }), /раньше начала/);
+  const det = { gradeId: 'kd1', gradeName: 'ВВ-3', objectId: 'o', items: [{ objectId: 'i', subjectName: 'Физика', yearHour: 40 }] };
+  await s.importKundolukLoad({ details: [det] });
+  const g = (await s.dir()).groups.find((x) => x.kundolukId === 'kd1');
+  await s.saveDirectory({ groups: [{ id: g.id, inactive: true }] });
+  await s.importKundolukLoad({ details: [det] });
+  assert.equal((await s.dir()).groups.find((x) => x.id === g.id).inactive, true);
+});
+
+test('П/П: пройдено ровно столько, сколько дней графика прошло; без графика — ничего', () => {
+  const row = { id: 'p', groupId: 'g', source: 'kundoluk', kind: 'practice', hoursYear: 420, yearStart: '2026-09-01', yearEnd: '2027-06-30' };
+  const settings = { hoursPerPair: 2, daysPerWeek: 6, dayHoursByCourse: { c1: 7, c2: 7, m10: 7 }, holidays: [{ from: '2026-12-28', to: '2027-01-09' }] };
+  const left = (practice, wk) => computeNeeds([row], wk, { settings, groups: new Map([['g', { id: 'g', code: 'A-1/25', practice }]]) }).get('p').remaining;
+  const mt = (from, to) => [{ id: 'x', from, to, days: [0, 1, 2, 3], restOff: false }];
+  assert.equal(left([], '2027-02-01'), 420);
+  assert.equal(left(mt('2027-02-01', '2027-05-29'), '2027-02-01'), 420, 'будущая практика не считается пройденной');
+  assert.equal(left(mt('2027-01-18', '2027-05-29'), '2027-02-01'), 420 - 8 * 7, 'прошло две недели Пн–Чт');
+  assert.equal(left(mt('2027-01-18', '2027-02-06'), '2027-02-01'), 420 - 8 * 7, 'от длины будущего графика не зависит');
+});
+
+test('график и симуляция через сервис; отмена закраски; чужой файл не восстанавливается', async () => {
+  const s = await service();
+  const r = await s.paintGraph({ items: [{ groupId: 'G1', weekIds: [WK] }], kind: 'mf' });
+  assert.equal(weekKind((await s.dir()).groups.find((g) => g.id === 'G1'), WK), 'mf');
+  await s.saveDirectory({ groups: r.undo });
+  assert.equal(weekKind((await s.dir()).groups.find((g) => g.id === 'G1'), WK), 'study');
+  const sim = await s.simulate(WK, { maxPairs: 3 });
+  assert.deepEqual(sim.groups, [], 'без часов в год считать нечего');
+  await assert.rejects(s.restore({ чужое: 1 }), /не резервная копия/);
+  const b = await s.backup();
+  assert.ok(b.dir && (await s.restore(b)).keys);
+});

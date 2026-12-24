@@ -6,10 +6,12 @@ import { groupSpan, slotEnd } from '../lib/bells.js';
 import { canTeach, availOf, availLabel } from '../lib/avail.js';
 import { matchGroupRule } from '../lib/rules.js';
 import { groupInfo } from '../lib/groupinfo.js';
-import { weekPlan, groupCourse, dayHoursOf, COURSE_NAMES, PRESETS, periodLabel } from '../lib/calendar.js';
+import { weekPlan, groupCourse, dayHoursOf, COURSE_NAMES, periodLabel, dayLimits, workDaysOf, workDaysSrc, trainingLabel } from '../lib/calendar.js';
 import { KD, syncFromKundoluk } from './kundoluk.js';
 import { pushReady, pushSchedule } from './kundoluk-push.js';
 import { createArchiveUI } from './archive-ui.js';
+import { createPlanUI } from './plan-ui.js';
+import { createSettingsUI } from './settings-ui.js';
 
 let api;
 const S = {
@@ -17,7 +19,7 @@ const S = {
   tab: 'draft', view: 'groups', section: 'all', search: '', showChanges: false,
   pub: null, pubVersion: null, pubCompare: true, draftPub: null,
   load: null, loadTab: 'teachers', loadDirty: false, loadRows: null,
-  dirTab: 'groups', grSel: new Set(), grForm: null, imp: null, conflictsOpen: false, cFilter: 'all', flash: new Set(), selected: null, gen: null, genOpts: null,
+  dirTab: 'groups', dayF: 'all', imp: null, conflictsOpen: false, cFilter: 'all', flash: new Set(), selected: null, gen: null, genOpts: null,
 };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -48,12 +50,13 @@ async function act(fn, okMsg) {
     toast(e.message || String(e), 'err'); throw e;
   }
 }
-function ask(msg, ok = 'Да') {
+// no — подпись второй кнопки; с ней щелчок мимо окна возвращает null («ничего не делать»)
+function ask(msg, ok = 'Да', no = '') {
   return new Promise((resolve) => {
     const el = document.createElement('div');
     el.className = 'modal-bg'; el.style.zIndex = 75;
-    el.innerHTML = `<div class="modal" style="width:440px"><div class="bd" style="padding-top:18px">${esc(msg)}</div><div class="ft"><button class="btn" data-x="0">Отмена</button><button class="btn primary" data-x="1">${esc(ok)}</button></div></div>`;
-    el.addEventListener('click', (e) => { const b = e.target.closest('[data-x]'); if (b || e.target === el) { e.stopPropagation(); el.remove(); resolve(!!(b && b.dataset.x === '1')); } });
+    el.innerHTML = `<div class="modal" style="width:440px"><div class="bd" style="padding-top:18px">${esc(msg)}</div><div class="ft"><button class="btn" data-x="0">${esc(no || 'Отмена')}</button><button class="btn primary" data-x="1">${esc(ok)}</button></div></div>`;
+    el.addEventListener('click', (e) => { const b = e.target.closest('[data-x]'); if (b || e.target === el) { e.stopPropagation(); el.remove(); resolve(b ? b.dataset.x === '1' : no ? null : false); } });
     document.body.appendChild(el);
     el.querySelector('[data-x="1"]').focus();
   });
@@ -80,6 +83,7 @@ export async function start(apiImpl) {
         <button class="btn ghost" data-act="week-prev" title="Предыдущая неделя">‹</button>
         <label class="label" title="Выбрать неделю"><span id="weekLabel">…</span><input type="date" id="weekDate"></label>
         <button class="btn ghost" data-act="week-next" title="Следующая неделя">›</button>
+        <button class="btn sm" data-act="week-now" id="weekNow" title="Перейти к текущей неделе" hidden>Сегодня</button>
       </div>
       <div class="spacer"></div>
       <button class="kdchip" id="kdChip" data-act="kd-connect" hidden></button>
@@ -157,30 +161,52 @@ async function runKdSync(opts = {}) {
   } finally { el.remove(); }
 }
 
+// где остановились (вкладка, неделя) — чтобы обновление страницы не возвращало в начало
+const NAV = 'kplus-nav';
+function saveNav() { try { sessionStorage.setItem(NAV, JSON.stringify({ weekId: S.weekId, tab: S.tab, view: S.view, section: S.section, oneG: S.oneG, loadTab: S.loadTab, dirTab: S.dirTab, grTab: S.grTab, setTab: S.setTab, plTab: S.pl && S.pl.tab })); } catch { /* хранилище недоступно */ } }
+function readNav() { try { return JSON.parse(sessionStorage.getItem(NAV)) || null; } catch { return null; } }
+
 async function boot() {
   try { S.boot = await api.bootstrap(); } catch (e) { if (e.auth) return loginModal(); throw e; }
   api.pl3Status().then((p) => { S.pl3 = p; }).catch(() => {});
   S.dir = S.boot.dir; S.settings = S.boot.settings;
   if (!S.weekId) {
-    const ws = S.boot.weeks;
-    S.weekId = ws.includes(S.boot.currentWeek) ? S.boot.currentWeek : ws.length ? ws[ws.length - 1] : S.boot.currentWeek;
-    if (!ws.length) S.tab = 'import';
+    const ws = S.boot.weeks, cur = S.boot.currentWeek, nav = readNav();
+    if (nav && /^\d{4}-\d\d-\d\d$/.test(nav.weekId || '')) for (const [k, v] of Object.entries(nav)) if (v != null) S[k] = v;
+    // текущая неделя; если её ещё нет, а следующие уже готовятся — ближайшая из них
+    if (!S.weekId) S.weekId = ws.includes(cur) ? cur : ws.find((w) => w > cur) || cur;
+    if (!nav && !ws.length) S.tab = 'import';
   }
   await loadWeek();
 }
 
 async function loadWeek() {
-  S.week = await api.getWeek(S.weekId);
-  S.pub = null; S.draftPub = null; S.load = null;
+  const id = S.weekId;
+  $('#weekLabel').textContent = weekLabel(id);
+  const withLoad = S.tab === 'load' || S.tab === 'draft' || S.tab === 'plan' || S.view === 'teachers';
+  const [week, load, att] = await Promise.all([api.getWeek(id), withLoad ? api.loadReport(id).catch(() => null) : null, api.attention(id).catch(() => null)]);
+  if (S.weekId !== id) return; // пока грузили, выбрали другую неделю
+  S.week = week; S.load = load; S.att = att; S.pub = null; S.draftPub = null;
   if (S.tab === 'published') await loadPub();
-  if (S.tab === 'load' || S.tab === 'draft' || S.view === 'teachers') S.load = await api.loadReport(S.weekId).catch(() => null);
   if (S.showChanges && S.week.published) S.draftPub = await api.getVersion(S.weekId);
-  S.att = await api.attention(S.weekId).catch(() => null);
   render();
+}
+// другая неделя: несохранённую нагрузку предлагаем сохранить, а не теряем
+async function goWeek(id) {
+  if (S.loadDirty) {
+    const a = await ask('Изменения нагрузки не сохранены. Сохранить их?', 'Сохранить', 'Не сохранять');
+    if (a === null) return;
+    if (a) await act(() => api.saveLoad(readLoadRows()), 'Нагрузка сохранена');
+    S.loadRows = null; S.loadDirty = false;
+  }
+  S.weekId = id; S.pubVersion = null; await loadWeek();
 }
 async function loadPub(v) { S.pub = S.week.published ? await api.getVersion(S.weekId, v || S.pubVersion) : null; }
 let AR = null;
 const ar = () => AR || (AR = createArchiveUI({ S, api, $, $$, toast, act, busy, openModal, closeModal, download, render, plural, refreshDir, loadWeek }));
+let PL = null, ST = null;
+const pl = () => PL || (PL = createPlanUI({ S, api, $, $$, toast, act, busy, openModal, closeModal, render, plural, refreshDir, loadWeek }));
+const st = () => ST || (ST = createSettingsUI({ S, api, $, $$, toast, act, render, refreshDir, renderSetup, renderPl3Card, onSaved: () => PL && PL.stale() }));
 async function refreshDir() { const b = await api.bootstrap(); S.boot = b; S.dir = b.dir; S.settings = b.settings; }
 
 function loginModal() {
@@ -190,14 +216,31 @@ function loginModal() {
 }
 
 // ---------- отрисовка ----------
+const SCROLL = '.gridwrap, .one-wrap, .yearwrap, .ar-grid-wrap, .ar-list, .journal';
+let lastKey = '';
 function render() {
+  // настройки поменялись — пересчитать проверку недели, как только вернулись к расписанию
+  if (S.stale && S.tab !== 'settings') { S.stale = false; loadWeek().catch((e) => toast(e.message || String(e), 'err')); }
   renderTop();
   const m = $('#main');
+  const key = [S.tab, S.view, S.dirTab, S.grTab, S.setTab, S.loadTab, S.pl && S.pl.tab].join('|');
+  const keep = key === lastKey ? { y: window.scrollY, box: $$(SCROLL, m).map((x) => [x.scrollLeft, x.scrollTop]), det: $$('details', m).map((x) => x.open) } : null;
+  lastKey = key;
   if (S.tab === 'draft' || S.tab === 'published') m.innerHTML = renderSchedule();
   else if (S.tab === 'load') m.innerHTML = renderLoad();
+  else if (S.tab === 'plan') m.innerHTML = pl().renderPlan();
   else if (S.tab === 'dir') m.innerHTML = renderDir();
+  else if (S.tab === 'settings') m.innerHTML = st().renderSettings();
   else if (S.tab === 'import') m.innerHTML = renderImport();
   else if (S.tab === 'archive') m.innerHTML = ar().renderArchive();
+  // большая таблица занимает экран целиком — одна полоса прокрутки вместо двух
+  m.classList.toggle('fit', !!m.querySelector(':scope > .gridwrap, :scope > .yearwrap'));
+  if (keep) {
+    const bx = $$(SCROLL, m); if (bx.length === keep.box.length) bx.forEach((x, i) => { [x.scrollLeft, x.scrollTop] = keep.box[i]; });
+    const dt = $$('details', m); if (dt.length === keep.det.length) dt.forEach((x, i) => { x.open = keep.det[i]; });
+    window.scrollTo(0, keep.y);
+  } else window.scrollTo(0, 0);
+  saveNav();
   renderDrawer();
   if (S.flash.size) {
     const first = $$('.lesson.flash')[0] || $$('.chip.flash')[0];
@@ -210,6 +253,7 @@ function renderTop() {
   const w = S.week;
   $('#weekLabel').textContent = weekLabel(S.weekId);
   $('#weekDate').value = S.weekId;
+  $('#weekNow').hidden = S.weekId === S.boot.currentWeek;
   const cs = w.conflictSummary;
   let st;
   if (!w.published) st = `<span class="dot none"></span><span class="txt">Не опубликовано</span>`;
@@ -218,15 +262,19 @@ function renderTop() {
   $('#status').innerHTML = st;
   const ub = $('#undoBtn'); ub.disabled = !w.canUndo; ub.title = w.canUndo ? 'Отменить: ' + w.undoLabel : 'Нечего отменять';
   $('#pubBtn').disabled = !w.draft.length || (w.published && !w.pendingChanges.total);
+  ub.hidden = $('#pubBtn').hidden = S.tab !== 'draft' && S.tab !== 'published';
   const tabs = [
     ['draft', 'Черновик', cs.error ? `<span class="badge err">${cs.error}</span>` : cs.warn ? `<span class="badge warn">${cs.warn}</span>` : ''],
     ['published', 'Опубликовано', w.published ? `<span class="badge ok">v${w.published.version}</span>` : ''],
-    ['load', 'Нагрузка', ''],
+    ['load', 'Нагрузка', S.loadDirty ? '<span class="badge warn" title="Есть несохранённые изменения">не сохранено</span>' : ''],
+    ['plan', 'План на год', ''],
     ['archive', 'Архив и отчёты', ''],
     ['dir', 'Справочники', ''],
     ['import', 'Импорт Excel', ''],
+    ['settings', '⚙ Настройки', ''],
   ];
   $('#tabs').innerHTML = tabs.map(([k, n, b]) => `<button class="tab ${S.tab === k ? 'on' : ''}" data-act="tab" data-v="${k}">${n} ${b}</button>`).join('');
+  document.documentElement.style.setProperty('--top', $('.top').offsetHeight + 'px');
 }
 
 function visibleGroups(lessons) {
@@ -266,11 +314,10 @@ function renderSchedule() {
   const secs = sectionsOf(groups);
   if (draft && !d.lessons.length && !groups.length) {
     return `<div class="empty-state"><h2>Черновик на ${esc(weekLabel(S.weekId))} пуст</h2>
-      <p>Загрузите Excel-файлы расписания, скопируйте прошлую неделю или сгенерируйте из нагрузки.</p>
-      <div style="display:flex;gap:8px;justify-content:center;margin-top:14px">
-      <button class="btn primary" data-act="tab" data-v="import">Импорт Excel</button>
-      <button class="btn" data-act="copy-prev">Скопировать прошлую неделю</button>
-      <button class="btn" data-act="gen-open">⚡ Составить по нагрузке</button>${S.week.published || S.boot.weeks.length ? '<button class="btn" data-act="prep-this">Подготовить как прошлую неделю</button>' : ''}</div></div>`;
+      <p>${S.boot.weeks.length ? 'Программа возьмёт прошлую неделю и поменяет только то, что нужно по нагрузке.' : 'Загрузите Excel-файлы расписания или составьте неделю по нагрузке.'}</p>
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:14px;flex-wrap:wrap">
+      ${S.boot.weeks.length ? '<button class="btn primary" data-act="prep-this">Подготовить неделю</button><button class="btn" data-act="gen-open">⚡ Составить с нуля</button><button class="btn" data-act="tab" data-v="import">Импорт Excel</button>'
+    : '<button class="btn primary" data-act="tab" data-v="import">Импорт Excel</button><button class="btn" data-act="gen-open">⚡ Составить по нагрузке</button>'}</div></div>`;
   }
   const cs = S.week.conflictSummary;
   const verSel = !draft ? `<select class="inp" data-act="pub-version">${S.week.versions.slice().reverse().map((v) => `<option value="${v.version}" ${S.pub && S.pub.version === v.version ? 'selected' : ''}>v${v.version} · ${new Date(v.publishedAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}${v.note ? ' · ' + esc(v.note) : ''}</option>`).join('')}</select>
@@ -278,12 +325,14 @@ function renderSchedule() {
   const toolbar = `<div class="toolbar">
     <div class="seg">${[['groups', 'Все группы'], ['group1', 'Одна группа'], ['teachers', 'Преподаватели'], ['rooms', 'Кабинеты']].map(([k, n]) => `<button class="${S.view === k ? 'on' : ''}" data-act="view" data-v="${k}">${n}</button>`).join('')}</div>
     <select class="inp" data-act="section"><option value="all">Все разделы</option>${[...secs.keys()].map((k) => `<option ${S.section === k ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select>
+    ${S.view === 'groups' ? `<select class="inp" data-act="day-f" title="Показать один день"><option value="all">Вся неделя</option>${DAYS.map((x, i) => `<option value="${i}" ${String(S.dayF) === String(i) ? 'selected' : ''}>${x}</option>`).join('')}</select>` : ''}
     <input type="search" placeholder="Поиск: группа, преподаватель, предмет, каб." value="${esc(S.search)}" data-act="search">
     ${verSel}
     <div class="spacer"></div>
     ${draft ? `${S.week.published ? `<label class="check"><input type="checkbox" data-act="show-changes" ${S.showChanges ? 'checked' : ''}> показать изменения</label>` : ''}
       <button class="btn" data-act="conflicts">Проверка ${cs.error ? `<span class="badge err">${cs.error}</span>` : ''}${cs.warn ? `<span class="badge warn">${cs.warn}</span>` : ''}${!cs.error && !cs.warn ? '<span class="badge ok">✓</span>' : ''}</button>
-      <button class="btn" data-act="more">⋯</button>` : `<button class="btn" data-act="copy-next">Скопировать на след. неделю</button>${api.publicUrl() ? `<a class="btn" href="${api.publicUrl()}" target="_blank">Публичная страница ↗</a>` : ''}`}
+      <button class="btn" data-act="multi-open" title="Подготовить сразу несколько недель вперёд">Несколько недель…</button>
+      <button class="btn" data-act="more">Ещё…</button>` : `<button class="btn" data-act="copy-next">Скопировать на след. неделю</button>${api.publicUrl() ? `<a class="btn" href="${api.publicUrl()}" target="_blank">Публичная страница ↗</a>` : ''}`}
     <button class="btn" data-act="export" title="Скачать в формате лицея">⬇ Excel</button>
   </div>`;
   const legend = (S.showChanges && draft) || (!draft && S.pubCompare && S.pub && S.pub.prevLessons) ? `<div class="legend" style="margin:-4px 0 10px"><span><i style="background:var(--ok)"></i>добавлено</span><span><i style="background:var(--warn)"></i>изменено</span><span><i style="background:var(--err)"></i>удалено</span></div>` : '';
@@ -349,24 +398,27 @@ function renderGroupGrid(d, secs) {
   const load = S.load;
   const planned = new Map();
   // план в парах: пары + дни П/О × пар в дне
-  if (load) for (const r of load.rows) { const g = gm.get(r.groupId) || {}; const n = r.need && r.need.unit === 'day' ? r.weekPairs * ((g.slots || []).length || 4) : r.need && r.need.unit === 'none' ? 0 : (r.weekPairs ?? r.pairsPerWeek); planned.set(r.groupId, (planned.get(r.groupId) || 0) + n); }
+  const dayPairs = (g) => dayHoursOf(g, S.settings) / (S.settings.hoursPerPair || 2);
+  if (load) for (const r of load.rows) { const g = gm.get(r.groupId) || {}; const n = r.need && r.need.unit === 'day' ? r.weekPairs * dayPairs(g) : r.need && r.need.unit === 'none' ? 0 : (r.weekPairs ?? r.pairsPerWeek); planned.set(r.groupId, (planned.get(r.groupId) || 0) + n); }
   const cell = new Map(), practice = new Map(), count = new Map();
   for (const l of d.lessons) {
     const g = gm.get(l.groupId); if (!g) continue;
-    if (l.allDay) { practice.set(l.groupId + '|' + l.day, l); if (l.kind !== 'practice') count.set(l.groupId, (count.get(l.groupId) || 0) + ((g.slots || []).length || 4)); continue; }
+    if (l.allDay) { practice.set(l.groupId + '|' + l.day, l); if (l.kind !== 'practice') count.set(l.groupId, (count.get(l.groupId) || 0) + dayPairs(g)); continue; }
     const k = l.groupId + '|' + l.day + '|' + rowIndex(g, l.start);
     if (!cell.has(k)) cell.set(k, []); cell.get(k).push(l);
     count.set(l.groupId, (count.get(l.groupId) || 0) + 1);
   }
   // структура дня группы: сколько пар, где окна
-  const minP = S.settings.minPairsPerDay || 3, maxP = S.settings.maxPairsPerDay || 4;
+  const limOf = (gid, day) => dayLimits(gm.get(gid), addDays(S.weekId, day), S.settings);
   const dayIdx = new Map();
   for (const k of cell.keys()) { const [gid, dd, pp] = k.split('|'); const kk = gid + '|' + dd; if (!dayIdx.has(kk)) dayIdx.set(kk, new Set()); dayIdx.get(kk).add(+pp); }
   const dayMark = (gid, day, p) => {
     const set = dayIdx.get(gid + '|' + day); if (!set || !set.size) return '';
     const mn = Math.min(...set), mx = Math.max(...set);
     if (p > mn && p < mx && !set.has(p)) return 'hole';
-    if (p === mx + 1 && set.size < minP) return 'short';
+    const lim = limOf(gid, day);
+    if (p === mx + 1 && set.size < lim.min) return 'short';
+    if (p === mx && set.size > lim.max) return 'long';
     return '';
   };
   const ghosts = new Map();
@@ -376,6 +428,7 @@ function renderGroupGrid(d, secs) {
     if (!ghosts.has(k)) ghosts.set(k, []); ghosts.get(k).push(l);
   }
   let html = '';
+  const daysShown = S.dayF === 'all' ? [0, 1, 2, 3, 4, 5] : [+S.dayF];
   const plans = new Map(S.dir.groups.map((g) => [g.id, weekPlan(g, S.weekId, S.settings)]));
   // 1 и 2 смена — отдельными таблицами, чтобы строки пар совпадали по звонкам
   const shiftOf = (g) => { if (g.shiftManual) return g.shiftManual; if (g.ruleShift) return g.ruleShift; const m = String(g.bellName || '').match(/(\d)\D{0,3}смен/i); return m ? +m[1] : g.shift || 1; };
@@ -394,16 +447,16 @@ function renderGroupGrid(d, secs) {
     const N = Math.max(4, ...gs.map((g) => (g.slots || []).length));
     const tpl = gs[0].slots || [];
     html += `<div class="section-title">${esc(title)} <span class="badge">${plural(gs.length, 'группа', 'группы', 'групп')}</span></div>`;
-    html += `<div class="gridwrap ${d.draft ? '' : 'ro'}"><table class="grid"><thead><tr><th class="c-day">День</th><th class="c-pair">Пара</th>`;
+    html += `<table class="grid gg"><thead><tr><th class="c-day">День</th><th class="c-pair">Пара</th>`;
     for (const g of gs) {
       const n = count.get(g.id) || 0, p = planned.get(g.id);
       const sp = g.slots && g.slots[0] ? groupSpan(g, S.settings.lessonMinutes || 80) : null;
       const shift = sp ? `${sp.start}–${sp.end}` : '';
-      html += `<th class="gh"><div class="code">${esc(g.code)}${g.kundolukId ? '<span title="Связана с Kundoluk" class="badge acc">K</span>' : ''}</div><div class="nm" title="${esc(g.name || '')}${g.bellName ? ' · звонки: ' + esc(g.bellName) : ''}">${esc(g.name || '')}${shift ? ' · ' + shift : ''}${g.bellName ? ' 🔔' : ''}</div>
-        ${p ? `<div class="meter ${n > p ? 'over' : ''}" title="В расписании ${n} из ${p} пар по нагрузке"><i style="width:${Math.min(100, (n / p) * 100)}%"></i></div>` : ''}</th>`;
+      html += `<th class="gh"><div class="code"><a href="#" data-act="card-g" data-id="${g.id}" title="Карточка группы">${esc(g.code)}</a>${g.kundolukId ? '<span title="Связана с Kundoluk" class="badge acc">K</span>' : ''}</div><div class="nm" title="${esc(g.name || '')}${g.bellName ? ' · звонки: ' + esc(g.bellName) : ''}">${esc(g.name || '')}${shift ? ' · ' + shift : ''}${g.bellName ? ' 🔔' : ''}</div>
+        ${p ? `<div class="meter ${n > p ? 'over' : ''}" title="В расписании ${Math.round(n)} из ${Math.round(p)} пар по нагрузке (день П/О считается по часам)"><i style="width:${Math.min(100, (n / p) * 100)}%"></i></div>` : ''}</th>`;
     }
     html += '</tr></thead><tbody>';
-    for (let day = 0; day < 6; day++) {
+    for (const day of daysShown) {
       for (let p = 0; p < N; p++) {
         html += `<tr class="${p === 0 ? 'day-start' : ''}">`;
         if (p === 0) html += `<th class="c-day" rowspan="${N}">${DAYS_SHORT[day]}<span class="dd">${fmtDM(addDays(S.weekId, day))}</span></th>`;
@@ -414,13 +467,13 @@ function renderGroupGrid(d, secs) {
             if (p === 0) {
               const c = d.conf.get(pr.id);
               const tr = pr.kind !== 'practice';
-              html += `<td class="practice ${tr ? 'training' : ''} ${c === 'error' ? 'c-err' : ''} ${d.marks[pr.id] ? 'm-' + (d.marks[pr.id] === 'added' ? 'add' : 'chg') : ''}" rowspan="${N}" data-id="${pr.id}" ${d.draft ? 'data-act="edit"' : ''} style="--h:${hueOf(pr.subject)}">${esc(pr.subject)}${pr.locked ? ' 🔒' : ''}<small>${tr ? 'производственное обучение · весь день' : 'производственная практика'}</small>${tr ? `<small><b>${esc(tNames(pr.teacherIds, tm)) || 'без мастера'}</b>${pr.room ? ' · ' + esc(pr.room) : ''}</small>` : ''}</td>`;
+              html += `<td class="practice ${tr ? 'training' : ''} ${c === 'error' ? 'c-err' : ''} ${d.marks[pr.id] ? 'm-' + (d.marks[pr.id] === 'added' ? 'add' : 'chg') : ''}" rowspan="${N}" data-id="${pr.id}" data-g="${g.id}" data-d="${day}" ${d.draft ? `data-act="edit" ${tr ? 'draggable="true"' : ''}` : ''} style="--h:${hueOf(pr.subject)}">${esc(pr.subject)}${pr.locked ? ' 🔒' : ''}<small>${tr ? 'производственное обучение · весь день' : 'производственная практика'}</small>${tr ? `<small><b>${esc(tNames(pr.teacherIds, tm)) || 'без мастера'}</b>${pr.room ? ' · ' + esc(pr.room) : ''}</small>` : ''}</td>`;
             }
             continue;
           }
           const stDay = (plans.get(g.id) || [])[day];
-          if ((stDay === 'off' || stDay === 'holiday' || stDay === 'practice') && ![...cell.keys()].some((kk) => kk.startsWith(g.id + '|' + day + '|'))) {
-            if (p === 0) html += `<td class="dayoff" rowspan="${N}">${stDay === 'holiday' ? 'каникулы' : stDay === 'practice' ? 'П/П по графику<br><small>нажмите ⋯ → «Расставить»</small>' : 'без занятий<br><small>по графику П/П</small>'}</td>`;
+          if ((stDay === 'off' || stDay === 'holiday' || stDay === 'practice') && !dayIdx.has(g.id + '|' + day)) {
+            if (p === 0) html += `<td class="dayoff" rowspan="${N}">${stDay === 'holiday' ? 'каникулы' : stDay === 'practice' ? 'П/П по графику<br><small>Ещё… → «Расставить П/П»</small>' : `не учится<br><small>${workDaysOf(g, S.settings).includes(day) ? 'по графику' : 'не рабочий день'}</small>`}</td>`;
             continue;
           }
           const k = g.id + '|' + day + '|' + p;
@@ -429,15 +482,15 @@ function renderGroupGrid(d, secs) {
           const time = (g.slots || [])[p];
           const inSlot = p < (g.slots || []).length;
           const mk = ls.length ? '' : dayMark(g.id, day, p);
-          const cnt = (dayIdx.get(g.id + '|' + day) || new Set()).size;
-          html += `<td class="cell ${mk}" data-g="${g.id}" data-d="${day}" data-t="${time || ''}" ${mk === 'hole' ? 'title="Окно у группы"' : mk === 'short' ? `title="В этот день ${cnt} ${cnt === 1 ? 'пара' : 'пары'} — меньше ${minP}"` : ''}>${ls.map((l) => lessonCard(l, d, gm, tm, { rowTime: tpl[p] || '' })).join('')}${gh.map((l) => lessonCard(l, d, gm, tm, { ghost: true })).join('')}${mk === 'hole' ? '<span class="mk">окно</span>' : mk === 'short' ? `<span class="mk">${cnt} из ${minP}+</span>` : ''}${d.draft && inSlot && !ls.length ? '<button class="add" data-act="add" title="Добавить урок">+</button>' : ''}</td>`;
+          const cnt = (dayIdx.get(g.id + '|' + day) || new Set()).size, lim = mk ? limOf(g.id, day) : null;
+          html += `<td class="cell ${mk}" data-g="${g.id}" data-d="${day}" data-t="${time || ''}" ${mk === 'hole' ? 'title="Окно у группы"' : mk === 'short' ? `title="В этот день ${cnt} ${cnt === 1 ? 'пара' : 'пары'} — меньше ${lim.min}"` : ''}>${ls.map((l) => lessonCard(l, d, gm, tm, { rowTime: tpl[p] || '' })).join('')}${gh.map((l) => lessonCard(l, d, gm, tm, { ghost: true })).join('')}${mk === 'hole' ? '<span class="mk">окно</span>' : mk === 'short' ? `<span class="mk">${cnt} из ${lim.min}+</span>` : ''}${d.draft && inSlot && !ls.length ? '<button class="add" data-act="add" title="Добавить урок">+</button>' : ''}</td>`;
         }
         html += '</tr>';
       }
     }
-    html += '</tbody></table></div>';
+    html += '</tbody></table>';
   }
-  return html || `<div class="empty-state"><h2>Ничего не найдено</h2></div>`;
+  return html ? `<div class="gridwrap ${d.draft ? '' : 'ro'}">${html}</div>` : `<div class="empty-state"><h2>Ничего не найдено</h2></div>`;
 }
 
 
@@ -473,7 +526,6 @@ function renderOneGroup(d) {
   const g = gm.get(S.oneG), i = gs.indexOf(g);
   const slots = g.slots && g.slots.length ? g.slots : ['08:00', '09:30', '11:00', '12:30'];
   const lm = S.settings.lessonMinutes || 80;
-  const minP = S.settings.minPairsPerDay || 3, maxP = S.settings.maxPairsPerDay || 4;
   const plan = weekPlan(g, S.weekId, S.settings);
   const ls = d.lessons.filter((l) => l.groupId === g.id);
   const rows = S.load ? S.load.rows.filter((r) => r.groupId === g.id && r.need && r.need.unit !== 'none') : [];
@@ -489,7 +541,8 @@ function renderOneGroup(d) {
     const whole = dl.find((l) => l.allDay);
     const n = whole ? null : new Set(dl.filter((l) => !l.allDay).map((l) => l.start)).size;
     dayCnt.push({ whole, n, st: plan[day] });
-    const bad = n != null && n > 0 && (n < minP || n > maxP);
+    const lim = dayLimits(g, addDays(S.weekId, day), S.settings);
+    const bad = n != null && n > 0 && (n < lim.min || n > lim.max);
     html += `<th>${DAYS[day]} <span class="muted">${fmtDM(addDays(S.weekId, day))}</span><div class="dcnt ${bad ? 'bad' : n ? 'ok' : ''}">${whole ? esc(whole.subject) + ' — весь день' : plan[day] !== 'study' && !n ? (plan[day] === 'holiday' ? 'каникулы' : plan[day] === 'practice' ? 'П/П' : 'нет занятий') : n ? plural(n, 'пара', 'пары', 'пар') : 'нет пар'}</div></th>`;
   }
   html += '</tr></thead><tbody>';
@@ -497,7 +550,7 @@ function renderOneGroup(d) {
     html += `<tr><th class="c-pair">${p + 1}<small>${slots[p]}–${slotEnd(g, slots[p], lm)}</small></th>`;
     for (let day = 0; day < 6; day++) {
       const dc = dayCnt[day];
-      if (dc.whole) { if (p === 0) { const pr = dc.whole; html += `<td class="practice ${pr.kind !== 'practice' ? 'training' : ''}" rowspan="${slots.length}" data-id="${pr.id}" ${d.draft ? 'data-act="edit"' : ''} style="--h:${hueOf(pr.subject)}">${esc(pr.subject)}<small>${esc(tNames(pr.teacherIds, tm))}</small></td>`; } continue; }
+      if (dc.whole) { if (p === 0) { const pr = dc.whole; html += `<td class="practice ${pr.kind !== 'practice' ? 'training' : ''}" rowspan="${slots.length}" data-id="${pr.id}" data-g="${g.id}" data-d="${day}" ${d.draft ? `data-act="edit" ${pr.kind !== 'practice' ? 'draggable="true"' : ''}` : ''} style="--h:${hueOf(pr.subject)}">${esc(pr.subject)}<small>${esc(tNames(pr.teacherIds, tm))}</small></td>`; } continue; }
       const cl = ls.filter((l) => !l.allDay && l.day === day && l.start === slots[p]).sort((a, b) => (a.subgroup || 0) - (b.subgroup || 0));
       const idx = [...new Set(ls.filter((l) => !l.allDay && l.day === day).map((l) => slots.indexOf(l.start)).filter((x) => x >= 0))];
       const hole = !cl.length && idx.length && p > Math.min(...idx) && p < Math.max(...idx);
@@ -527,7 +580,7 @@ function renderResourceGrid(d, kind) {
   let keys = [...rows.keys()].sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'ru', { numeric: true }));
   if (q) keys = keys.filter((k) => nameOf(k).toLowerCase().includes(q) || rows.get(k).some((l) => matchSearch(l, gm, tm)));
   const loadBy = new Map(S.load ? S.load.teachers.map((t) => [t.teacherId, t]) : []);
-  let html = `<div class="gridwrap ${d.draft ? '' : 'ro'}"><table class="grid"><thead><tr><th class="c-name">${kind === 'teachers' ? 'Преподаватель' : 'Кабинет'}</th>${DAYS.map((x, i) => `<th>${x} <span class="muted">${fmtDM(addDays(S.weekId, i))}</span></th>`).join('')}<th>${kind === 'teachers' ? 'Пар / план' : 'Пар'}</th></tr></thead><tbody>`;
+  let html = `<div class="gridwrap ${d.draft ? '' : 'ro'}"><table class="grid wide"><thead><tr><th class="c-name">${kind === 'teachers' ? 'Преподаватель' : 'Кабинет'}</th>${DAYS.map((x, i) => `<th>${x} <span class="muted">${fmtDM(addDays(S.weekId, i))}</span></th>`).join('')}<th>${kind === 'teachers' ? 'Пар / план' : 'Пар'}</th></tr></thead><tbody>`;
   for (const k of keys) {
     const ls = rows.get(k);
     const t = kind === 'teachers' ? tm.get(k) || {} : null;
@@ -538,8 +591,8 @@ function renderResourceGrid(d, kind) {
     for (let day = 0; day < 6; day++) {
       const st = (l) => (l.allDay ? groupSpan(gm.get(l.groupId) || {}).s : toMin(l.start));
       const dl = ls.filter((l) => l.day === day).sort((a, b) => st(a) - st(b));
-      const off = t && (t.offDays || []).includes(day);
-      html += `<td class="dcell" ${off ? 'style="background:#fbf3f2"' : ''}>${dl.map((l) => {
+      const av = t ? availOf(t, day) : null, off = av === 'off';
+      html += `<td class="dcell ${off ? 'off' : ''}" ${off ? 'title="Не приходит в этот день"' : ''}>${av && !off ? `<small class="muted">${esc(availLabel(av))}</small>` : ''}${off && !dl.length ? '<small class="muted">не приходит</small>' : ''}${dl.map((l) => {
         const c = d.conf.get(l.id);
         const g = gm.get(l.groupId) || {};
         const other = kind === 'teachers' ? (l.room || '') : tNames(l.teacherIds, tm);
@@ -551,7 +604,11 @@ function renderResourceGrid(d, kind) {
     html += `<td class="loadcell"><span class="${st}">${uniq}</span>${lt ? ' / ' + lt.planned : ''}</td></tr>`;
   }
   html += '</tbody></table></div>';
-  return keys.length ? html : `<div class="empty-state"><h2>Нет данных</h2></div>`;
+  if (keys.length) return html;
+  if (S.search.trim() || S.section !== 'all') return '<div class="empty-state"><h2>Ничего не найдено</h2><p>Измените поиск или выберите «Все разделы».</p></div>';
+  return kind === 'rooms'
+    ? '<div class="empty-state"><h2>Кабинеты у занятий не указаны</h2><p>Впишите кабинет преподавателю в его карточке — новые занятия получат его сами.</p><button class="btn primary" data-act="goto-dir" data-dir="teachers">Открыть преподавателей</button></div>'
+    : '<div class="empty-state"><h2>Занятий пока нет</h2></div>';
 }
 
 // ---------- проверка ----------
@@ -565,7 +622,7 @@ function renderDrawer() {
     const areas = [...new Set(at.items.map((x) => x.area))];
     dr.innerHTML = `<div class="hd"><h3>Что требует внимания</h3><button class="btn ghost" data-act="conflicts">✕</button></div>
       <div class="filters"><button class="btn sm primary">Внимание <span class="badge">${at.items.length}</span></button><button class="btn sm" data-act="drawer-mode" data-v="conf">Конфликты уроков <span class="badge ${S.week.conflictSummary.error ? 'err' : ''}">${S.week.conflicts.length}</span></button></div>
-      <div class="bd">${at.items.length ? areas.map((a) => `<div class="att-area">${esc(a)}</div>` + at.items.filter((x) => x.area === a).map((x) => `<div class="citem"><span class="sev ${SEV[x.sev]}"></span><div style="flex:1">${esc(x.text)}</div>${x.action ? `<button class="btn sm" data-act="${x.action.act}" ${x.action.dir ? `data-dir="${x.action.dir}"` : ''} ${x.action.tab ? `data-v="${x.action.tab}"` : ''}>${{ 'goto-dir': 'Открыть', 'goto-load': 'К нагрузке', 'gen-open': 'Составить', conflicts: 'Показать', tab: 'Открыть' }[x.action.act] || '→'}</button>` : ''}</div>`).join('')).join('') : '<div class="note ok">Всё в порядке 👍</div>'}</div>`;
+      <div class="bd">${at.items.length ? areas.map((a) => `<div class="att-area">${esc(a)}</div>` + at.items.filter((x) => x.area === a).map((x) => `<div class="citem"><span class="sev ${SEV[x.sev]}"></span><div style="flex:1">${esc(x.text)}</div>${x.action ? `<button class="btn sm" data-act="${x.action.act}" ${x.action.dir ? `data-dir="${x.action.dir}"` : ''} ${x.action.tab ? `data-v="${x.action.tab}"` : ''}>${{ 'goto-dir': 'Открыть', 'goto-load': 'К нагрузке', 'pl-goto': 'К плану', 'goto-set': 'Настроить', 'gen-open': 'Составить', conflicts: 'Показать', tab: 'Открыть' }[x.action.act] || '→'}</button>` : ''}</div>`).join('')).join('') : '<div class="note ok">Всё в порядке 👍</div>'}</div>`;
     return;
   }
   const cs = S.week.conflicts;
@@ -587,7 +644,7 @@ function busyMaps(lessons, excludeId, day, start, groupId, allDay) {
   if (allDay) { const sp = groupSpan(g0, lm); s = sp.s; e = sp.e; } else { s = toMin(start); e = toMin(slotEnd(g0, start, lm)); }
   const teachers = new Map(), rooms = new Map();
   for (const l of lessons) {
-    if (l.id === excludeId || l.day !== +day || (l.allDay && l.kind === 'practice')) continue;
+    if (l.id === excludeId || l.cancelled || l.day !== +day || (l.allDay && l.kind === 'practice')) continue;
     const g = gm.get(l.groupId) || {};
     let a1, a2;
     if (l.allDay) { const sp = groupSpan(g, lm); a1 = sp.s; a2 = sp.e; } else { a1 = toMin(l.start); a2 = l.end ? toMin(l.end) : a1 + lm; }
@@ -753,13 +810,15 @@ function openGenerate() {
   S.genOpts = o;
   openModal(`<div class="hd"><h3>⚡ Составить расписание</h3></div><div class="bd" id="gen">
     <p style="margin-top:0">Каждый учебный день группы — один блок пар подряд с 1-й пары смены, <b>без окон</b>. Сколько пар в какой день — ровно по нагрузке недели. Учитываются звонки, явка и занятость преподавателей и кабинетов. Закреплённые 🔒 не трогаются. Результат сначала покажется здесь, потом — «Применить».</p>
-    <div class="row3"><div class="field"><label>Пар в день у группы: от</label><input class="inp" type="number" min="1" max="6" name="minP" value="${S.settings.minPairsPerDay || 3}"></div><div class="field"><label>до</label><input class="inp" type="number" min="1" max="7" name="maxP" value="${S.settings.maxPairsPerDay || 4}"></div>
+    ${S.dir.groups.some((x) => !x.inactive && (x.maxPairs || x.minPairs || x.ruleMaxPairs)) || (S.settings.maxPairsByDay || []).some(Boolean) ? '<p class="hint">У части групп или дней заданы свои пределы пар — они важнее общих.</p>' : ''}
+    <div class="row3"><div class="field"><label>Пар в день у группы: от</label><input class="inp" type="number" min="1" max="6" name="minP" value="${S.settings.minPairsPerDay || 3}"></div><div class="field"><label>до</label><input class="inp" type="number" min="1" max="8" name="maxP" value="${S.settings.maxPairsPerDay || 4}"></div>
     <div class="field"><label>Качество</label><select class="inp" name="iter">${[['30000', 'Быстро (~1 с)'], ['80000', 'Обычно (~2 с)'], ['best', 'Лучшее из 4 вариантов (~8 с)']].map(([v, n]) => `<option value="${v}" ${String(o.quality || '80000') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></div></div>
     <details class="adv"><summary>Дополнительно: режим, разделы, дни, качество</summary>
     <p class="hint">Расставляет занятия по <b>нагрузке${strict() ? ' Kundoluk' : ''}</b>${strict() ? ': сколько на эту неделю — по часам в год минус уже прочитанные' : ''} (вкладка «Нагрузка»). П/О — целым днём, время пар — по звонкам группы; занятость преподавателей и кабинетов считается по реальному времени (конец 4-й пары 1 смены пересекается с началом 2 смены), плюс выходные дни преподавателей, дни практики П/П, лимит пар в день, окна и равномерность. Закреплённые 🔒 не трогаются. Результат попадёт в черновик — его можно отменить.</p>
     <div class="field"><label>Режим</label>
       <label class="check"><input type="radio" name="mode" value="fill" ${o.mode === 'fill' ? 'checked' : ''}> Дозаполнить — оставить уроки черновика, добавить недостающие по нагрузке</label>
       <label class="check"><input type="radio" name="mode" value="rebuild" ${o.mode === 'rebuild' ? 'checked' : ''}> Пересобрать с нуля (кроме закреплённых и практики)</label></div>
+    <div class="field"><label>Как делить пары по дням</label><select class="inp" name="shape"><option value="even" ${(o.dayShape || S.settings.dayShape) !== 'dense' ? 'selected' : ''}>ровно — больше учебных дней, но короче</option><option value="dense" ${(o.dayShape || S.settings.dayShape) === 'dense' ? 'selected' : ''}>плотно — меньше учебных дней, но длиннее</option></select></div>
     <div class="field"><label>Разделы</label>${[...secs.keys()].map((k) => `<label class="check"><input type="checkbox" name="sec" value="${esc(k)}" ${o.sections.includes(k) ? 'checked' : ''}> ${esc(k)} <span class="muted">(${secs.get(k).length})</span></label>`).join('')}</div>
     <div class="field"><label>Учебные дни</label><div class="wd-chips">${DAYS_SHORT.map((d, i) => `<label class="check" style="margin-right:6px"><input type="checkbox" name="day" value="${i}" ${o.days.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
     </details>
@@ -773,15 +832,16 @@ function readGenOpts() {
   o.sections = $$('[name=sec]:checked', g).map((x) => x.value);
   o.days = $$('[name=day]:checked', g).map((x) => +x.value);
   o.quality = g.querySelector('[name=iter]').value;
+  o.dayShape = g.querySelector('[name=shape]').value;
   o.iterations = o.quality === 'best' ? 80000 : +o.quality;
   const minP = +g.querySelector('[name=minP]').value || 3, maxP = Math.max(minP, +g.querySelector('[name=maxP]').value || 4);
   const ids = S.dir.groups.filter((x) => o.sections.includes(x.section || 'Прочие группы')).map((x) => x.id);
-  return { mode: o.mode, days: o.days, iterations: o.iterations, attempts: o.quality === 'best' ? 4 : 1, groupIds: ids, seed: o.seed, minPairs: minP, maxPairs: maxP };
+  return { mode: o.mode, days: o.days, iterations: o.iterations, attempts: o.quality === 'best' ? 4 : 1, groupIds: ids, seed: o.seed, minPairs: minP, maxPairs: maxP, dayShape: o.dayShape };
 }
 async function runGenerate() {
   const opts = readGenOpts();
   if (!opts.groupIds.length) return toast('Выберите хотя бы один раздел', 'err');
-  if (opts.minPairs !== (S.settings.minPairsPerDay || 3) || opts.maxPairs !== (S.settings.maxPairsPerDay || 4)) { await api.saveSettings({ minPairsPerDay: opts.minPairs, maxPairsPerDay: opts.maxPairs }); S.settings.minPairsPerDay = opts.minPairs; S.settings.maxPairsPerDay = opts.maxPairs; }
+  if (opts.minPairs !== (S.settings.minPairsPerDay || 3) || opts.maxPairs !== (S.settings.maxPairsPerDay || 4)) { await act(() => api.saveSettings({ minPairsPerDay: opts.minPairs, maxPairsPerDay: opts.maxPairs }), `Теперь для всех недель: ${opts.minPairs}–${opts.maxPairs} пар в день`); S.settings.minPairsPerDay = opts.minPairs; S.settings.maxPairsPerDay = opts.maxPairs; if (PL) PL.stale(); }
   let res;
   try { res = await busy('Составляю расписание…', () => api.generate(S.weekId, opts)); } catch (e) {
     $('#gen-res').innerHTML = `<div class="note err">${esc(e.message)}</div>${/Нагрузка пуста/.test(e.message) ? '<button class="btn" data-act="load-derive">Сформировать нагрузку из черновика</button>' : ''}`;
@@ -795,6 +855,7 @@ async function runGenerate() {
    ${res.stats.badDays && res.stats.badDays.length ? `<div class="note warn"><b>Дни вне правила ${res.stats.minPairs}–${res.stats.maxPairs} пар без окон:</b> ${res.stats.badDays.map((b) => `${esc((gm.get(b.groupId) || {}).code)} ${DAYS_SHORT[b.day]} — ${b.pairs} ${b.windows ? `, окон ${b.windows}` : ''}`).join('; ')}<br><span class="hint">Обычно причина — у группы на неделю меньше ${res.stats.minPairs} пар по нагрузке, или закреплённые уроки стоят с разрывом.</span></div>` : ''}
    ${un ? `<div class="note warn"><b>Не поместилось:</b><br>${res.unplaced.map((u) => `${esc((gm.get(u.groupId) || {}).code)} — ${esc(u.subject)} (${esc(tNames(u.teacherIds, tm))}) ×${u.count}: ${esc(u.reason)}`).join('<br>')}</div>` : ''}
    ${res.trimmed && res.trimmed.length ? `<div class="note">Группе по нагрузке нужно больше, чем пар в неделе — урезано (меньше всего «отстающие» предметы): ${res.trimmed.map((x) => `${esc(x.groupCode)} ${esc(x.subject)} −${x.by}`).join(', ')}</div>` : ''}
+   ${res.topped && res.topped.length ? `<div class="note">Взято вперёд, чтобы дни были полными (следующая неделя станет легче): ${res.topped.map((x) => `${esc(x.groupCode)} ${esc(x.subject)} +${x.by}`).join(', ')}</div>` : ''}
    ${res.extra.length ? `<div class="note">Сверх нагрузки удалено: ${res.extra.map((x) => `${esc((gm.get(x.groupId) || {}).code)} ${esc(x.subject)} ×${x.count}`).join(', ')}</div>` : ''}`;
   $('#gen-ft').innerHTML = `<button class="btn" data-act="close">Отмена</button><button class="btn" data-act="gen-again">↻ Другой вариант</button><button class="btn primary" data-act="gen-apply">Применить к черновику</button>`;
 }
@@ -824,7 +885,7 @@ function renderLoad() {
       .filter((r) => !q || (gm.get(r.groupId) || {}).code?.toLowerCase().includes(q) || r.subject.toLowerCase().includes(q) || tNames(r.teacherIds, tm).toLowerCase().includes(q))
       .sort((a, b) => (b.need.lag || 0) - (a.need.lag || 0));
     const behind = list.filter((r) => (r.need.lag || 0) > 4).length, overMiss = list.filter((r) => (r.need.missed || 0) > maxMiss).length;
-    return head + `<div class="kpis"><div class="kpi"><b>${behind}</b><span>предметов отстают больше 4 ч</span></div><div class="kpi"><b>${overMiss}</b><span>сорвано больше лимита (${maxMiss} ч)</span></div><div class="kpi ${rk.groups.length ? 'bad' : ''}"><b>${rk.groups.length}</b><span>групп не успевают по парам</span></div><div class="kpi ${rk.teachers.length ? 'bad' : ''}"><b>${rk.teachers.length}</b><span>преподавателей перегружены до конца года</span></div></div>
+    return head + `<div class="kpis"><div class="kpi"><b>${behind}</b><span>предметов отстают больше 4 ч</span></div><div class="kpi"><b>${overMiss}</b><span>сорвано больше лимита (${maxMiss} ч)</span></div><div class="kpi ${rk.groups.length ? 'bad' : ''}"><b>${rk.groups.length}</b><span>групп: не успевают по парам</span></div><div class="kpi ${rk.teachers.length ? 'bad' : ''}"><b>${rk.teachers.length}</b><span>преподавателей: перегружены до конца года</span></div></div>
       ${rk.groups.length || rk.teachers.length ? `<div class="note err">Не успевают к концу года: ${[...rk.groups.map((g) => `${esc(g.code)} — нужно ${g.needPairs} пар, свободно ~${g.capPairs}`), ...rk.teachers.map((t) => `${esc(t.short)} — нужно ${t.needPairs} пар, может ~${t.capPairs}`)].join('; ')}. Добавьте дни/пары (Справочники), уменьшите практику или поделите часы между преподавателями.</div>` : '<div class="note">По оставшимся часам и свободным парам все группы и преподаватели успевают к концу года.</div>'}
       <div class="card"><table class="tlist"><thead><tr><th>Группа</th><th>Предмет</th><th>Преподаватель</th><th>Ч/год</th><th title="Сколько должно быть прочитано к этой неделе по равномерному плану">Должно быть</th><th>Прочитано</th><th>Отставание</th><th title="Уроки «не проведён» без замены">Сорвано</th><th>Осталось</th><th title="Недель теории до конца года (план — с резервом)">Недель</th><th>На эту неделю</th></tr></thead><tbody>
       ${list.map((r) => { const n = r.need; const g = gm.get(r.groupId) || {}; const lag = n.lag || 0; return `<tr><td>${esc(g.code || '')}</td><td title="${esc(r.subjectFull || '')}">${esc(r.subject)}</td><td>${esc(tNames(r.teacherIds, tm)) || '<span class="muted">вакансия</span>'}</td><td>${r.hoursYear}</td><td>${n.expected ?? ''}</td><td>${n.taught}</td><td class="${lag > 8 ? 'st-over' : lag > 2 ? 'st-under' : 'st-ok'}">${lag > 0 ? '−' + lag : lag < 0 ? '+' + -lag : '0'} ч</td><td class="${(n.missed || 0) > maxMiss ? 'st-over' : ''}">${n.missed || 0}${n.missed ? ' / ' + maxMiss : ''}</td><td>${n.remaining}</td><td class="muted">${n.weeksLeft} / ${n.weeksReal}</td><td>${r.weekPairs} ${UNIT[n.unit]}</td></tr>`; }).join('')}
@@ -892,16 +953,11 @@ function renderLoad() {
 
 // ---------- справочники ----------
 function renderDir() {
-  const tabs = [['setup', '⚙ Настройка'], ['groups', 'Группы'], ['teachers', 'Преподаватели'], ['subjects', 'Предметы и кабинеты'], ['kundoluk', 'Kundoluk и данные']];
-  const alias = { survey: 'teachers', shifts: 'groups', graph: 'groups', rooms: 'subjects', settings: 'kundoluk', data: 'kundoluk' };
+  const tabs = [['groups', 'Группы'], ['teachers', 'Преподаватели'], ['subjects', 'Предметы и кабинеты'], ['kundoluk', 'Kundoluk']];
+  const alias = { survey: 'teachers', shifts: 'groups', graph: 'groups', rooms: 'subjects', setup: 'groups' };
   if (alias[S.dirTab]) { if (S.dirTab === 'shifts') S.grTab = 'shifts'; if (S.dirTab === 'graph') S.grTab = 'graph'; if (S.dirTab === 'survey') S.tchTab = 'survey'; S.dirTab = alias[S.dirTab]; }
-  let html = `<div class="subtabs seg">${tabs.map(([k, n]) => `<button class="${S.dirTab === k ? 'on' : ''}" data-act="dir-tab" data-v="${k}">${n}</button>`).join('')}</div>`;
-  if (S.dirTab === 'setup') html += renderSetup();
-  else if (S.dirTab === 'groups') html += renderGroupsTab();
-  else if (S.dirTab === 'teachers') html += renderTeachersTab();
-  else if (S.dirTab === 'subjects') html += renderSubjectsTab();
-  else html += renderKdTab();
-  return html;
+  const html = `<div class="subtabs"><div class="seg">${tabs.map(([k, n]) => `<button class="${S.dirTab === k ? 'on' : ''}" data-act="dir-tab" data-v="${k}">${n}</button>`).join('')}</div></div>`;
+  return html + (S.dirTab === 'groups' ? renderGroupsTab() : S.dirTab === 'teachers' ? renderTeachersTab() : S.dirTab === 'subjects' ? renderSubjectsTab() : renderKdTab());
 }
 
 // подпись «откуда взялось»
@@ -909,7 +965,7 @@ const src = (t) => t ? `<span class="src" title="Откуда взято зна�
 
 function renderGroupsTab() {
   const sub = S.grTab || 'list';
-  let html = `<div class="seg sub2">${[['list', 'Список'], ['shifts', 'Смены и звонки'], ['graph', 'График П/П и каникулы'], ['rules', 'Правила групп']].map(([k, n]) => `<button class="${sub === k ? 'on' : ''}" data-act="grp-tab" data-v="${k}">${n}</button>`).join('')}</div>`;
+  let html = `<div class="seg sub2">${[['list', 'Список'], ['shifts', 'Смены и звонки'], ['rules', 'Правила групп'], ['graph', 'График из Kundoluk']].map(([k, n]) => `<button class="${sub === k ? 'on' : ''}" data-act="grp-tab" data-v="${k}">${n}</button>`).join('')}</div>`;
   if (sub === 'shifts') return html + renderShifts();
   if (sub === 'graph') return html + renderGraph();
   if (sub === 'rules') return html + renderGroupRules();
@@ -918,11 +974,11 @@ function renderGroupsTab() {
   const list = gs.filter((g) => !q || [g.code, g.program, g.section, g.kundolukName].some((x) => String(x || '').toLowerCase().includes(q)));
   html += `<div class="card"><div class="hd"><h3>Группы (${gs.length})</h3><input type="search" class="inp" style="width:220px" placeholder="Поиск группы" value="${esc(S.grQ || '')}" data-act="gr-q"><div class="spacer"></div>${strict() ? '' : '<button class="btn sm" data-act="dir-add" data-k="groups">+ группа</button>'}<button class="btn sm danger" data-act="g-del-sel">Удалить отмеченные</button></div>
     <p class="hint" style="margin:0 14px 6px">Серым — откуда взято значение. Чтобы поменять — откройте группу (клик по строке). Для многих групп сразу удобнее «Правила групп» или «Смены и звонки».</p>
-    <table class="tlist hover"><thead><tr><th></th><th>Группа</th><th>Курс</th><th>Смена</th><th>Звонки</th><th>Ч/день П/О</th><th>Эта неделя</th><th>Kundoluk</th><th></th></tr></thead><tbody>
-    ${list.map((g) => { const i = groupInfo(g, S.settings); return `<tr class="${g.inactive ? 'muted' : ''}"><td><input type="checkbox" data-gsel="${g.id}"></td>
+    <table class="tlist hover"><thead><tr><th></th><th>Группа</th><th>Курс</th><th>Смена</th><th>Звонки</th><th>Ч/день П/О</th><th>Пар в день</th><th>Эта неделя</th><th>Kundoluk</th><th></th></tr></thead><tbody>
+    ${list.map((g) => { const i = groupInfo(g, S.settings), lim = dayLimits(g, null, S.settings); return `<tr class="${g.inactive ? 'muted' : ''}"><td><input type="checkbox" data-gsel="${g.id}"></td>
       <td><a href="#" data-act="card-g" data-id="${g.id}"><b>${esc(g.code)}</b></a><div class="hint">${esc(g.program || g.name || '')}</div></td>
       <td>${i.course.label} ${src(i.course.src)}</td><td>${i.shift.v ? i.shift.v + ' см.' : '—'} ${src(i.shift.src)}</td>
-      <td>${esc(i.bell.v || '—')} ${src(i.bell.src)}</td><td>${i.dayHours.v} ${src(i.dayHours.src)}</td><td>${planChips(g)}</td>
+      <td>${esc(i.bell.v || '—')} ${src(i.bell.src)}</td><td>${i.dayHours.v} ${src(i.dayHours.src)}</td><td class="nowrap">${lim.min}–${lim.max}${g.maxPairs || g.minPairs ? ' ' + src('вручную') : g.ruleMaxPairs ? ' ' + src('правило') : ''}</td><td>${planChips(g)}</td>
       <td>${g.kundolukId ? '<span class="badge acc">✓</span>' : '<span class="badge warn" title="Не из Kundoluk">локальная</span>'}</td>
       <td class="nowrap"><button class="btn sm ghost" data-act="card-g" data-id="${g.id}">✎</button><button class="btn sm ghost" data-act="g-del" data-id="${g.id}" title="Удалить группу">✕</button></td></tr>`; }).join('')}</tbody></table></div>`;
   return html;
@@ -934,9 +990,10 @@ function openGroupCard(id) {
   const fmt = (iso) => iso ? fmtDM(iso) : '';
   const rules = (S.settings.groupRules || []).filter((r) => (g.ruleIds || []).includes(r.id)).map((r) => `«${r.contains}»`).join(', ');
   const ps = [...(g.practice || [])].sort((a, b) => a.from.localeCompare(b.from));
-  const names = [...new Set((g.kdWeeks || []).map((w) => w.jugurtmoName).filter(Boolean))];
+  const names = [...new Set((g.kdWeeks || []).map((w) => w.jugurtmo).filter(Boolean))];
+  const lim0 = dayLimits({ ...g, minPairs: null, maxPairs: null }, null, S.settings);
   openModal(`<div class="hd"><h3>Группа ${esc(g.code)}</h3><div class="spacer"></div>${g.kundolukId ? '<span class="badge acc">Kundoluk</span>' : ''}</div><div class="bd">
-    <div class="seg" style="margin-bottom:10px">${[['main', 'Основное'], ['time', 'Смена и звонки'], ['graph', 'График']].map(([k, n], j) => `<button class="${j ? '' : 'on'}" data-act="gcard-tab" data-v="${k}">${n}</button>`).join('')}</div>
+    <div class="seg" style="margin-bottom:10px">${[['main', 'Основное'], ['time', 'Смена и звонки'], ['graph', 'Неделя, П/О и П/П']].map(([k, n], j) => `<button class="${j ? '' : 'on'}" data-act="gcard-tab" data-v="${k}">${n}</button>`).join('')}</div>
     <div data-pane="main">
       <div class="row2"><div class="field"><label>Специальность</label><input class="inp" name="name" value="${esc(g.name || '')}" placeholder="${esc(g.program || '')}"></div><div class="field"><label>Раздел (лист Excel)</label><input class="inp" name="section" value="${esc(g.section || '')}"></div></div>
       <div class="row3"><div class="field"><label>Курс ${src(i.course.src)}</label><select class="inp" name="courseManual"><option value="">авто: ${COURSE_NAMES[groupCourse({ ...g, courseManual: '' })]}</option>${Object.entries(COURSE_NAMES).map(([k, n]) => `<option value="${k}" ${g.courseManual === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -949,30 +1006,41 @@ function openGroupCard(id) {
       <div class="row2"><div class="field"><label>Смена ${src(i.shift.src)}</label><select class="inp" name="shiftManual"><option value="">авто${g.ruleShift || g.shift ? ': ' + (g.ruleShift || g.shift) + ' см.' : ''}</option><option value="1" ${+g.shiftManual === 1 ? 'selected' : ''}>1 смена</option><option value="2" ${+g.shiftManual === 2 ? 'selected' : ''}>2 смена</option></select></div>
       ${bells.length ? `<div class="field"><label>Звонки ${src(i.bell.src)}</label><select class="inp" name="bellId"><option value="">авто${g.bellId && !g.bellManual ? ': ' + esc(g.bellName || '') : ''}</option>${bells.map((b) => `<option value="${b.id}" ${g.bellManual && g.bellId === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>` : '<div></div>'}</div>
       <div class="hint">Пары: ${i.bell.times.join(', ') || '—'}</div>
-      ${names.length ? `<div class="field" style="margin-top:8px"><label>Жүгүртмө для публикации</label><select class="inp" name="jugurtmo"><option value="">авто</option>${names.map((n) => `<option ${g.jugurtmo === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>` : ''}
+      ${names.length ? `<div class="field" style="margin-top:8px"><label>Жүгүртмө для публикации</label><select class="inp" name="jugurtmo"><option value="">авто</option>${names.map((n) => `<option ${g.kdJugurtmo === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>` : ''}
       <p class="hint">Порядок: вручную здесь → правило групп → Kundoluk → по времени из Excel.</p>
     </div>
     <div data-pane="graph" hidden>
+      <div class="field"><label>Учебные дни ${src(workDaysSrc(g, S.settings))}</label><span class="daychips">${DAYS_SHORT.map((x, k) => `<label><input type="checkbox" name="wd" value="${k}" ${(g.workDays || []).includes(k) ? 'checked' : ''}><span>${x}</span></label>`).join('')}</span><span class="hint">Ничего не отмечено — как у всех: ${workDaysOf({ ...g, workDays: null }, S.settings).map((x) => DAYS_SHORT[x]).join(', ')}</span></div>
+      <div class="row2"><div class="field"><label>Пар в день не меньше</label><input class="inp" type="number" min="1" max="8" name="minPairs" value="${g.minPairs || ''}" placeholder="${lim0.min}"></div><div class="field"><label>Пар в день не больше</label><input class="inp" type="number" min="1" max="8" name="maxPairs" value="${g.maxPairs || ''}" placeholder="${lim0.max}"></div></div>
+      <div class="row2"><div class="field"><label>Учебный год с</label><input class="inp" type="date" name="yearStart" value="${fullMD(g.yearStart)}"></div><div class="field"><label>по</label><input class="inp" type="date" name="yearEnd" value="${fullMD(g.yearEnd)}"></div></div>
       <div style="margin-bottom:8px">Эта неделя: ${planChips(g)}</div>
-      ${ps.map((p) => `<div class="pchip ${p.days.length ? '' : 'off'}">${fmt(p.from)}–${fmt(p.to)} · ${esc(p.days.length ? periodLabel(p) : (p.kind === 'holiday' ? 'каникулы' : 'без занятий'))} <span class="muted">${p.source === 'kundoluk' ? 'из Kundoluk' : 'вручную'}</span></div>`).join('') || '<p class="hint">Периодов П/П нет.</p>'}
-      <p class="hint">Добавить период: Группы → «График П/П и каникулы» (можно сразу нескольким группам).</p>
+      <div class="field"><label>План П/О</label><div>${(g.training || []).map((p) => `<span class="pchip">${fmt(p.from)}–${fmt(p.to)} · ${esc(trainingLabel(p).replace(/^П\/О: /, ''))}</span>`).join('') || '<span class="hint">Не задан — дни по часам нагрузки, в любые учебные дни.</span>'}</div></div>
+      <div class="field"><label>График П/П</label><div>${ps.map((p) => `<span class="pchip ${p.days.length ? '' : 'off'}">${fmt(p.from)}–${fmt(p.to)} · ${esc(p.days.length ? periodLabel(p) : (p.kind === 'holiday' ? 'каникулы' : p.kind === 'study' ? 'учёба' : 'без занятий'))} <span class="muted">${p.source === 'kundoluk' ? 'из Kundoluk' : 'вручную'}</span></span>`).join('') || '<span class="hint">Периодов П/П нет.</span>'}</div></div>
+      <button class="btn sm" data-act="pl-goto" data-v="graph" data-id="${g.id}">Изменить П/П на графике года</button> <button class="btn sm" data-act="pl-goto" data-v="po" data-id="${g.id}">План П/О и П/П по часам</button>
     </div>
   </div><div class="ft"><button class="btn" data-act="close">Отмена</button><button class="btn primary" data-act="gcard-save" data-id="${g.id}">Сохранить</button></div>`, 'wide');
 }
 
+// «MM-DD» учебного года → полная дата для поля ввода
+function fullMD(v) {
+  const m = String(v || '').match(/(\d{2})-(\d{2})$/); if (!m) return '';
+  const y0 = +S.weekId.slice(0, 4) - (+S.weekId.slice(5, 7) >= 8 ? 0 : 1);
+  return `${+m[1] >= 8 ? y0 : y0 + 1}-${m[1]}-${m[2]}`;
+}
 function renderGroupRules() {
   const bells = BELLS();
   const gr = S.grRules || (S.settings.groupRules || []).map((r) => ({ ...r }));
   const groups = S.dir.groups.filter((g) => !g.inactive);
   const FIELDS = [['any', 'где угодно'], ['code', 'код группы'], ['section', 'раздел'], ['course', 'курс'], ['program', 'специальность']];
-  return `<div class="card"><div class="hd"><h3>Правила групп: смена, звонки, часы дня П/О</h3><div class="spacer"></div><button class="btn sm" data-act="gr-rule-add">+ правило</button><button class="btn primary sm" data-act="gr-rule-save">Сохранить и применить</button></div><div class="bd">
+  return `<div class="card"><div class="hd"><h3>Правила групп: смена, звонки, часы дня П/О, рабочая неделя</h3><div class="spacer"></div><button class="btn sm" data-act="gr-rule-add">+ правило</button><button class="btn primary sm" data-act="gr-rule-save">Сохранить и применить</button></div><div class="bd">
     <p class="hint" style="margin-top:0">Задаётся один раз и подхватывает новые группы. Например: раздел «1 курс» → 2 смена; код «WEB» → звонки «2-смена»; курс «10 месяцев» → 7 ч в дне П/О. Ручной выбор в карточке группы важнее правила.</p>
-    <table class="tlist"><thead><tr><th>Где искать</th><th>Содержит (через запятую)</th><th>Смена</th><th>Звонки</th><th>Ч/день П/О, П/П</th><th>Жүгүртмө</th><th>Подходит</th><th></th></tr></thead><tbody>
+    <table class="tlist"><thead><tr><th>Где искать</th><th>Содержит (через запятую)</th><th>Смена</th><th>Звонки</th><th>Ч/день П/О, П/П</th><th>Учебные дни</th><th>Пар в день до</th><th>Жүгүртмө</th><th>Подходит</th><th></th></tr></thead><tbody>
     ${gr.map((r, i) => `<tr data-grr="${i}"><td><select class="inp" data-r="field">${FIELDS.map(([v, n]) => `<option value="${v}" ${r.field === v ? 'selected' : ''}>${n}</option>`).join('')}</select></td><td><input class="inp" data-r="contains" value="${esc(r.contains || '')}" placeholder="1 курс"></td>
       <td><select class="inp" data-r="shift"><option value="">—</option><option value="1" ${+r.shift === 1 ? 'selected' : ''}>1 смена</option><option value="2" ${+r.shift === 2 ? 'selected' : ''}>2 смена</option></select></td>
       <td><select class="inp" data-r="bellId"><option value="">—</option>${bells.map((b) => `<option value="${b.id}" ${r.bellId === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></td>
-      <td><input class="inp num" type="number" min="1" max="10" data-r="dayHours" value="${r.dayHours || ''}"></td><td><input class="inp" data-r="jugurtmo" value="${esc(r.jugurtmo || '')}" placeholder="1-смена" style="width:110px"></td>
-      <td class="hint">${r.contains ? groups.filter((g) => matchGroupRule(r, g)).map((g) => esc(g.code)).slice(0, 8).join(', ') + (groups.filter((g) => matchGroupRule(r, g)).length > 8 ? '…' : '') || '—' : ''}</td><td><button class="btn sm ghost" data-act="gr-rule-del" data-i="${i}">✕</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Правил нет — смена берётся из Kundoluk/Excel</td></tr>'}
+      <td><input class="inp num" type="number" min="1" max="10" data-r="dayHours" value="${r.dayHours || ''}"></td>
+      <td><span class="daychips">${DAYS_SHORT.map((d, n) => `<label><input type="checkbox" data-dd="${n}" ${(r.workDays || []).includes(n) ? 'checked' : ''}><span>${d}</span></label>`).join('')}</span></td><td><input class="inp num" type="number" min="1" max="8" data-r="maxPairs" value="${r.maxPairs || ''}"></td><td><input class="inp" data-r="jugurtmo" value="${esc(r.jugurtmo || '')}" placeholder="1-смена" style="width:110px"></td>
+      <td class="hint">${r.contains ? groups.filter((g) => matchGroupRule(r, g)).map((g) => esc(g.code)).slice(0, 8).join(', ') + (groups.filter((g) => matchGroupRule(r, g)).length > 8 ? '…' : '') || '—' : ''}</td><td><button class="btn sm ghost" data-act="gr-rule-del" data-i="${i}">✕</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">Правил нет — смена берётся из Kundoluk/Excel, рабочая неделя — из настроек</td></tr>'}
     </tbody></table></div></div>`;
 }
 
@@ -1073,24 +1141,7 @@ function renderKdTab() {
       <code style="display:block;white-space:pre-wrap;background:#f5f6f8;padding:8px;border-radius:6px">GET /api/public/schedule?week=${S.weekId}
   &teacher=&lt;id&gt; | &kundolukTeacherId=&lt;guid&gt;
   &group=&lt;id&gt; | &groupCode=WEB-7/26 | &kundolukGradeId=&lt;guid&gt;</code></div></div>`;
-  const s = S.settings;
-  const fld = (k, l, type = 'text', extra = '') => `<div class="field"><label>${l}</label><input class="inp" data-s="${k}" type="${type}" value="${esc(s[k] ?? '')}" ${extra}></div>`;
-  html += `<div class="cols" style="margin-top:14px"><div class="card"><div class="hd"><h3>Настройки</h3><div class="spacer"></div><button class="btn primary sm" data-act="settings-save">Сохранить</button></div><div class="bd">
-    <div class="row2">${fld('defaultMaxPerDay', 'Макс. пар в день у преподавателя', 'number')}${fld('maxSamePerDay', 'Макс. одинаковых предметов в день у группы', 'number')}</div>
-    <div class="field"><label>Часов в дне П/О и П/П по курсу</label><div class="row3">${Object.entries(COURSE_NAMES).map(([k, n]) => `<div class="field"><label class="muted">${n}</label><input class="inp" type="number" min="1" max="10" data-s="dayHoursByCourse.${k}" value="${esc((s.dayHoursByCourse || {})[k] ?? '')}"></div>`).join('')}</div></div>
-    <div class="row2">${fld('reserveWeeks', 'Резерв в конце года, недель', 'number', 'min="0" max="8"')}${fld('maxMissHours', 'Можно не провести без замены, ч на предмет', 'number', 'min="0" max="40"')}</div>
-    <div class="row2">${fld('lessonMinutes', 'Длительность пары, мин', 'number')}${fld('hoursPerPair', 'Академических часов в паре', 'number')}</div>
-    <label class="check"><input type="checkbox" data-s="strictRooms" ${s.strictRooms ? 'checked' : ''}> Двойная занятость кабинета = ошибка (блокирует публикацию)</label>
-    <details style="margin-top:8px"><summary class="hint">Шапка и подпись для выгрузки в Excel</summary><div class="row2" style="margin-top:6px">${fld('approve', 'Гриф «Утверждаю»')}${fld('director', 'Строка директора')}</div>${fld('signature', 'Подпись внизу листа')}</details>
-  </div></div>
-  <div class="card"><div class="hd"><h3>Резервная копия и черновик</h3></div><div class="bd">
-    <button class="btn" data-act="backup">⬇ Скачать копию (JSON)</button> <label class="btn">⬆ Восстановить<input type="file" accept=".json" id="restoreFile" hidden></label>
-    <p style="margin-bottom:4px"><b>Черновик недели ${esc(weekLabel(S.weekId))}</b></p>
-    <button class="btn danger sm" data-act="clear-draft">Очистить (кроме 🔒)</button> ${S.week.published ? '<button class="btn sm" data-act="reset-pub">Вернуть к опубликованной</button>' : ''}
-    <p class="hint">Хранилище: ${S.boot.storage === 'mongo' ? 'MongoDB' : S.boot.storage === 'browser' ? 'этот браузер (демо)' : 'файлы на сервере'}.</p></div></div></div>
-  ${renderPl3Card()}
-  <div class="card" style="margin-top:14px"><div class="hd"><h3>Журнал изменений</h3><div class="spacer"></div><button class="btn sm" data-act="journal-load">⟳ Обновить</button></div><div class="bd">
-    ${S.journal ? (S.journal.length ? `<div class="journal">${S.journal.slice(0, 120).map((j) => `<div><span class="muted">${new Date(j.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span> ${j.weekId ? `<span class="badge">${esc(weekLabel(j.weekId))}</span> ` : ''}${esc(j.text)}</div>`).join('')}</div>` : '<p class="hint" style="margin:0">Пока пусто.</p>') : '<p class="hint" style="margin:0">Кто и что менял: импорт, генерация, замены, публикации, правила, анкеты. Нажмите «Обновить».</p>'}</div></div>`;
+  html += '<p class="hint">Настройки, резервная копия, СКУД и журнал изменений — на вкладке <a href="#" data-act="tab" data-v="settings">⚙ Настройки</a>.</p>';
   return html;
 }
 
@@ -1177,7 +1228,7 @@ function renderSetup() {
   // 2. правила групп
   html += `<div class="card setup"><div class="hd"><h3>${ok(st.shifts.withBell === st.shifts.groups)} 2. Смены, звонки, часы дня П/О</h3><div class="spacer"></div><button class="btn sm" data-act="goto-grp" data-v="rules">Правила групп</button><button class="btn sm" data-act="goto-grp" data-v="shifts">Смены и звонки</button></div><div class="bd">Звонки есть у ${st.shifts.withBell} из ${st.shifts.groups} групп: по правилам — ${st.shifts.byRule}, вручную — ${st.shifts.manual}, остальные — из Kundoluk или по времени Excel. Правило задаётся один раз («раздел 1 курс → 2 смена») и подхватывает новые группы.</div></div>`;
   // 3. график
-  html += `<div class="card setup"><div class="hd"><h3>${ok(st.graph.groups || st.graph.holidays)} 3. График П/П и каникулы</h3><div class="spacer"></div><button class="btn sm" data-act="goto-grp" data-v="graph">Открыть</button></div><div class="bd">График П/П задан у ${st.graph.groups} групп, каникул ${st.graph.holidays}, кодов недель Kundoluk сопоставлено ${st.graph.mapped}. Генерация сама ставит П/П на весь день и не ставит уроки в каникулы.</div></div>`;
+  html += `<div class="card setup"><div class="hd"><h3>${ok(st.graph.groups || st.graph.holidays)} 3. График П/П и каникулы</h3><div class="spacer"></div><button class="btn sm" data-act="goto-set" data-v="week">Каникулы и рабочая неделя</button><button class="btn sm" data-act="pl-goto" data-v="graph">График года</button></div><div class="bd">График П/П задан у ${st.graph.groups} групп, каникул ${st.graph.holidays}, кодов недель Kundoluk сопоставлено ${st.graph.mapped}. Генерация сама ставит П/П на весь день и не ставит уроки в каникулы.</div></div>`;
   // 4. часы
   html += `<div class="card setup"><div class="hd"><h3>${ok(st.taught.fixed > 0)} 4. Прочитанные часы</h3></div><div class="bd">
     <p class="hint" style="margin-top:0">Как считается: точка отсчёта (зафиксированные или введённые часы, ответы анкеты) + наши опубликованные недели после неё. Расписания Kundoluk не учитываем — они заполнены неточно. Без точки отсчёта — по плану: доля прошедших учебных дней графика.</p>
@@ -1193,18 +1244,12 @@ function renderSetup() {
     ${pubNeed.length && pubNeed.every((x) => !x.names.length) ? `<div class="note warn">Жүгүртмө групп ещё не загружены — нажмите «⟳ Загрузить» в п. 1 (недели групп из Kundoluk).</div>` : pubNeed.length ? `<table class="tlist"><thead><tr><th>Группа</th><th>Жүгүртмө</th></tr></thead><tbody>${pubNeed.map((x) => `<tr><td>${esc(x.code)}</td><td>${x.names.length ? `<select class="inp" data-act="jug" data-g="${x.id}"><option value="">— выберите —</option>${x.names.map((n) => `<option>${esc(n)}</option>`).join('')}</select>` : '<span class="muted">в Kundoluk нет жүгүртмө (загрузите недели групп)</span>'}</td></tr>`).join('')}</tbody></table>` : ''}
     <p class="hint">Сама запись уроков в Kundoluk включится, когда будет пойман запрос сохранения урока в жүгүртмө.</p></div></div>`;
   // 8. автопилот
-  const r = ap.result;
-  html += `<div class="card setup"><div class="hd"><h3>${ok(ap.enabled)} 8. Автопилот недели</h3><div class="spacer"></div><button class="btn sm" data-act="prep-next">Подготовить следующую неделю сейчас</button></div><div class="bd">
-    <label class="check"><input type="checkbox" id="ap-on" ${ap.enabled ? 'checked' : ''}> Каждую неделю в <select class="inp" id="ap-wd" style="width:140px">${WD.slice(0, 6).map((d, i) => `<option value="${i}" ${(ap.weekday ?? 4) === i ? 'selected' : ''}>${d}</option>`).join('')}</select> после <input class="inp num" type="number" id="ap-h" min="0" max="23" value="${ap.hour ?? 15}">:00 готовить черновик следующей недели</label>
-    <div style="margin:6px 0"><label class="check"><input type="radio" name="ap-b" value="prev" ${(ap.basis || 'prev') === 'prev' ? 'checked' : ''}> основа — прошлая неделя (привычное расписание, меняется только нужное)</label><label class="check"><input type="radio" name="ap-b" value="empty" ${ap.basis === 'empty' ? 'checked' : ''}> с нуля по нагрузке</label></div>
-    <label class="check"><input type="checkbox" id="ap-pub" ${ap.autoPublish ? 'checked' : ''}> Публиковать сразу, если нет ошибок</label>
-    <div style="margin-top:8px"><button class="btn primary sm" data-act="ap-save">Сохранить</button></div>
-    <p class="hint">Черновик собирается так: прошлая неделя как реально прошла (отмены сняты, замены возвращены) → дни П/П и каникулы по графику → что по нагрузке нужно на эту неделю (с учётом прочитанного, отставания и резерва) — лишнее убирается, недостающее добавляется без окон. Если черновик недели уже не пустой, автопилот его не трогает. Сервер на бесплатном Render засыпает — тогда подготовка случится, когда программу откроют.</p>
-    ${r ? `<div class="note">Последний раз: неделя ${esc(weekLabel(r.weekId))}${r.skipped ? ' — ' + esc(r.skipped) : ` — ${r.lessons} занятий, ошибок ${r.errors}${r.unplaced ? `, не поместилось ${r.unplaced}` : ''}${r.published ? ', опубликовано' : ''}`}</div>` : ''}
-  </div></div>`;
+  html += `<div class="card setup"><div class="hd"><h3>${ok(ap.enabled)} 8. Автопилот недели</h3><div class="spacer"></div><button class="btn sm" data-act="goto-set" data-v="auto">Открыть</button></div><div class="bd">${ap.enabled ? `Включён: каждую неделю в ${WD[ap.weekday ?? 4]} после ${ap.hour ?? 15}:00 готовит черновик следующей недели.` : 'Выключен. Может каждую неделю сам готовить черновик следующей недели по прошлой неделе, графику и нагрузке.'}</div></div>`;
   return html;
 }
 const readRules = (sel) => $$(sel).map((tr) => { const o = {}; for (const el of $$('[data-r]', tr)) o[el.dataset.r] = el.value; o.notPairs = $$('[data-np]:checked', tr).map((x) => +x.dataset.np); o.days = $$('[data-dd]:checked', tr).map((x) => +x.dataset.dd); return o; });
+// правила групп: отмеченные дни — это учебные дни
+const readGrRules = () => readRules('tr[data-grr]').map(({ days, notPairs, ...r }, i) => ({ ...(S.grRules || S.settings.groupRules || [])[i], ...r, workDays: days }));
 
 // ---------- смены и звонки ----------
 function renderShifts() {
@@ -1253,53 +1298,51 @@ function planChips(g) {
   const pl = weekPlan(g, S.weekId, S.settings);
   return `<span class="plan">${pl.map((st, i) => `<i class="st-${st}" title="${DAYS[i]}: ${{ study: 'учёба', practice: 'практика П/П', off: 'без занятий', holiday: 'каникулы' }[st]}">${DAYS_SHORT[i]}</i>`).join('')}</span>`;
 }
-function readGraphForm() {
-  const from = $('#gr-from').value, to = $('#gr-to').value;
-  if (!from || !to || to < from) { toast('Укажите даты «с» и «по»', 'err'); return null; }
-  const pr = $('#gr-preset').value;
-  if (PRESETS[pr]) return { from, to, ...PRESETS[pr] };
-  const days = $$('[name=gr-day]:checked').map((x) => +x.value);
-  if (!days.length) { toast('Отметьте дни практики', 'err'); return null; }
-  return { from, to, days, restOff: $('#gr-rest').checked };
-}
 function renderGraph() {
-  const f = S.grForm || { preset: 'all' };
   const fmt = (iso) => iso ? fmtDM(iso) + '.' + iso.slice(2, 4) : '';
-  const hol = S.settings.holidays || [];
-  let html = `<div class="cols"><div class="card"><div class="hd"><h3>Добавить период практики П/П</h3></div><div class="bd">
-    <div class="row2"><div class="field"><label>С</label><input type="date" class="inp" id="gr-from" value="${S.weekId}"></div><div class="field"><label>По</label><input type="date" class="inp" id="gr-to" value="${addDays(S.weekId, 5)}"></div></div>
-    <div class="field"><label>Дни</label><select class="inp" id="gr-preset" data-act="gr-preset">${Object.entries(PRESETS).map(([k, p]) => `<option value="${k}" ${f.preset === k ? 'selected' : ''}>${p.label}</option>`).join('')}<option value="custom" ${f.preset === 'custom' ? 'selected' : ''}>Свои дни…</option></select></div>
-    ${f.preset === 'custom' ? `<div class="field"><span class="wd-chips">${DAYS_SHORT.map((d, i) => `<label class="check" style="margin-right:6px"><input type="checkbox" name="gr-day" value="${i}">${d}</label>`).join('')}</span><label class="check"><input type="checkbox" id="gr-rest"> остальные дни — без занятий (иначе учебные)</label></div>` : ''}
-    <button class="btn primary" data-act="gr-add">Добавить отмеченным группам (<span id="gr-n">${S.grSel.size}</span>)</button>
-    <p class="hint">Дни П/П ставятся в черновик на весь день, уроки в них не генерируются; в учёт часов идут по курсу группы. Учебных недель для нагрузки становится ровно столько, сколько осталось учебных дней по графику.</p>
-  </div></div>
-  <div class="card"><div class="hd"><h3>Каникулы (для всех групп)</h3></div><div class="bd">
-    ${hol.length ? hol.map((h, i) => `<div style="display:flex;gap:8px;align-items:center;margin-bottom:4px"><b>${fmt(h.from)} – ${fmt(h.to)}</b> <span class="muted">${esc(h.name || '')}</span><button class="btn sm ghost" data-act="hol-del" data-i="${i}">✕</button></div>`).join('') : `<p class="hint" style="margin-top:0">Не заданы — для расчёта недель берётся ${S.settings.holidayWeeks ?? 2} нед. каникул (Настройки).</p>`}
-    <div class="row3" style="margin-top:6px"><input type="date" class="inp" id="hol-from"><input type="date" class="inp" id="hol-to"><input class="inp" id="hol-name" placeholder="Зимние"></div>
-    <button class="btn sm" data-act="hol-add" style="margin-top:6px">+ Добавить каникулы</button>
-  </div></div></div>`;
+  let html = '<p class="hint" style="margin-top:0">Здесь — коды недель из Kundoluk. Сам график П/П: <a href="#" data-act="pl-goto" data-v="graph">План на год → График года</a>, каникулы: <a href="#" data-act="goto-set" data-v="week">Настройки → Рабочая неделя</a>.</p>';
   // недели из Kundoluk
   const codes = new Map();
   for (const g of S.dir.groups) for (const w of g.kdWeeks || []) { const c = codes.get(w.code) || { code: w.code, n: 0, groups: new Set(), weeks: new Set() }; c.n++; c.groups.add(g.id); c.weeks.add(w.weekId); codes.set(w.code, c); }
   const T = S.settings.kdWeekTypes || {};
   const MEAN = [['', '— не трогать'], ['study', 'учебная неделя (теория + П/О)'], ['practice_all', 'П/П вся неделя (Пн–Сб)'], ['practice_mf', 'П/П Пн–Пт, без учебных дней'], ['practice_mt', 'П/П Пн–Чт, Пт–Сб учёба'], ['holiday', 'каникулы'], ['off', 'без занятий']];
-  html += `<div class="card" style="margin-top:14px"><div class="hd"><h3>График из Kundoluk</h3><div class="spacer"></div><button class="btn sm" data-act="kd-weeks" ${api.mode === 'local' || !KD.alive() ? 'disabled' : ''}>⟳ Загрузить недели групп</button></div><div class="bd">
+  html += `<div class="card"><div class="hd"><h3>График из Kundoluk</h3><div class="spacer"></div><button class="btn sm" data-act="kd-weeks" ${api.mode === 'local' || !KD.alive() ? 'disabled' : ''}>⟳ Загрузить недели групп</button></div><div class="bd">
     ${codes.size ? `<p class="hint" style="margin-top:0">Коды — из Kundoluk: «Расписание → График учебного процесса», у каждой недели группы два типа (первая и вторая половина недели). По датам похоже: <b>1_2</b> — обычная учебная неделя, <b>3_3</b> — производственная практика, <b>7_7</b> — каникулы (28.12–10.01), <b>6_6</b> — в конце года (аттестация/экзамены?), <b>0_0</b> — после окончания обучения. Проверьте по легенде на той странице. Укажите, что означает каждый код, — график П/П заполнится сам (периоды «из Kundoluk» заменяются, свои остаются).</p>
       <table class="tlist"><thead><tr><th>Код</th><th>Групп</th><th>Недели (пример)</th><th>Это</th></tr></thead><tbody>${[...codes.values()].sort((a, b) => b.n - a.n).map((c) => { const ws = [...c.weeks].sort(); return `<tr><td><b>${esc(c.code)}</b></td><td>${c.groups.size}</td><td class="hint">${ws.slice(0, 4).map(fmt).join(', ')}${ws.length > 4 ? ` … ${fmt(ws[ws.length - 1])} (${ws.length} нед.)` : ''}</td><td><select class="inp" data-act="kd-type" data-code="${esc(c.code)}">${MEAN.map(([k, n]) => `<option value="${k}" ${(T[c.code] || '') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></td></tr>`; }).join('')}</tbody></table>
       <button class="btn primary sm" data-act="kd-graph" style="margin-top:8px">Заполнить график П/П по кодам</button>` : `<p class="hint" style="margin:0">${api.mode === 'local' ? 'В демо Kundoluk недоступен — задайте график вручную.' : 'Недели групп загружаются вместе с данными Kundoluk (или кнопкой справа). Тогда можно заполнить график по типам недель.'}</p>`}
   </div></div>`;
-  // группы
-  const secs = sectionsOf(S.dir.groups.filter((g) => !g.inactive));
-  html += `<div class="card" style="margin-top:14px"><div class="hd"><h3>Группы — неделя ${esc(weekLabel(S.weekId))}</h3><div class="spacer"></div><button class="btn sm" data-act="gr-sel-all">Отметить все / снять</button></div><table class="tlist"><thead><tr><th></th><th>Группа</th><th>Курс</th><th>Ч/день П/О, П/П</th><th>Эта неделя</th><th>Периоды П/П</th></tr></thead><tbody>`;
-  for (const [sec, gs] of secs) {
-    html += `<tr><td colspan="6" style="background:#fafbfc"><b>${esc(sec)}</b></td></tr>`;
-    for (const g of gs) {
-      const ps = [...(g.practice || [])].sort((a, b) => a.from.localeCompare(b.from));
-      html += `<tr><td><input type="checkbox" data-act="gr-sel" data-id="${g.id}" ${S.grSel.has(g.id) ? 'checked' : ''}></td><td><b>${esc(g.code)}</b></td><td class="muted">${COURSE_NAMES[groupCourse(g)]}</td><td>${dayHoursOf(g, S.settings)}</td><td>${planChips(g)}</td>
-        <td>${ps.map((p) => `<span class="pchip ${p.days.length ? '' : 'off'}" title="${p.source === 'kundoluk' ? 'из Kundoluk' : 'вручную'}">${fmt(p.from)}–${fmt(p.to)} · ${esc(p.days.length ? periodLabel(p) : (p.kind === 'holiday' ? 'каникулы' : 'без занятий'))}<button data-act="gr-del" data-g="${g.id}" data-p="${p.id}" title="Удалить">✕</button></span>`).join('') || '<span class="muted">—</span>'}</td></tr>`;
-    }
+  return html;
+}
+
+// ---------- несколько недель сразу ----------
+function openMulti() {
+  const from = S.week.draft.length ? addDays(S.weekId, 7) : S.weekId;
+  openModal(`<div class="hd"><h3>Составить несколько недель</h3></div><div class="bd">
+    <p style="margin-top:0">Программа готовит недели по очереди: каждая следующая учитывает часы, поставленные в предыдущих. Каникулы и П/П — по графику.</p>
+    <div class="row2"><div class="field"><label>Начиная с недели</label><input type="date" class="inp" id="mw-from" value="${from}"></div><div class="field"><label>Сколько недель</label><input type="number" class="inp" id="mw-n" min="1" max="20" value="4"></div></div>
+    <div class="field"><label>За основу</label><label class="check"><input type="radio" name="mw-b" value="prev" checked> предыдущая неделя — меняется только нужное</label><label class="check"><input type="radio" name="mw-b" value="empty"> каждую неделю с нуля по нагрузке</label></div>
+    <label class="check"><input type="checkbox" id="mw-force"> Пересоставить и те недели, где черновик уже есть (закреплённые 🔒 останутся)</label>
+    <div id="mw-res"></div></div>
+    <div class="ft" id="mw-ft"><button class="btn" data-act="close">Отмена</button><button class="btn primary" data-act="multi-run">Составить</button></div>`);
+}
+async function runMulti() {
+  const n = Math.max(1, Math.min(20, +$('#mw-n').value || 1)), v = $('#mw-from').value;
+  if (!v) return toast('Укажите, с какой недели начать', 'err');
+  const from = isoDate(mondayOf(parseIso(v))), basis = $('[name=mw-b]:checked').value, force = $('#mw-force').checked;
+  const run = S.multi = { rows: [] };
+  $('#mw-ft').innerHTML = '<button class="btn" data-act="multi-stop">Остановить</button>';
+  const draw = (cur) => {
+    const box = $('#mw-res'); if (!box) return;
+    box.innerHTML = `<div class="meterline"><i style="width:${(run.rows.length / n) * 100}%"></i></div><table class="tlist"><thead><tr><th>Неделя</th><th>Занятий</th><th>Не поместилось</th><th>Ошибок</th><th></th></tr></thead><tbody>${run.rows.map((r) => `<tr><td class="nowrap">${esc(weekLabel(r.weekId))}</td>${r.error ? `<td colspan="3" class="st-over">${esc(r.error)}</td>` : r.skipped ? `<td colspan="3" class="muted">${esc(r.skipped)}</td>` : `<td>${r.lessons}</td><td class="${r.unplaced ? 'st-under' : 'st-ok'}">${r.unplaced}</td><td class="${r.errors ? 'st-over' : 'st-ok'}">${r.errors}</td>`}<td><button class="btn sm ghost" data-act="multi-goto" data-v="${r.weekId}">Открыть</button></td></tr>`).join('')}${cur ? `<tr><td>${esc(weekLabel(cur))}</td><td colspan="4"><span class="spinner"></span></td></tr>` : ''}</tbody></table>`;
+  };
+  for (let i = 0; i < n && S.multi === run; i++) {
+    const w = addDays(from, 7 * i); draw(w);
+    try { run.rows.push({ ...(await api.prepareWeek(w, { basis, force })), weekId: w }); } catch (e) { run.rows.push({ weekId: w, error: e.message || String(e) }); if (e.auth) { loginModal(); return; } }
   }
-  return html + '</tbody></table></div>';
+  draw(null); if (PL) PL.stale();
+  if ($('#mw-ft')) $('#mw-ft').innerHTML = '<button class="btn primary" data-act="close">Готово</button>';
+  if (S.multi === run) S.multi = null;
+  S.boot = await api.bootstrap(); await loadWeek();
 }
 
 // ---------- импорт ----------
@@ -1435,7 +1478,7 @@ async function applyImport() {
 function openModal(html, cls = '') {
   $('#modal').innerHTML = `<div class="modal-bg" data-act="bg"><div class="modal ${cls}">${html}</div></div>`;
 }
-function closeModal() { $('#modal').innerHTML = ''; S._edit = null; }
+function closeModal() { $('#modal').innerHTML = ''; S._edit = null; if (S.multi) { S.multi = null; toast('Остановлено после текущей недели'); } }
 
 // ---------- события ----------
 function collectRows(k) {
@@ -1455,6 +1498,10 @@ function collectRows(k) {
 }
 
 function bindEvents() {
+  // окно закрываем, только если и нажали, и отпустили мышь на фоне (иначе оно пропадало при выделении текста)
+  let downOnBg = false;
+  document.addEventListener('mousedown', (e) => { downOnBg = !!(e.target.dataset && e.target.dataset.act === 'bg'); }, true);
+  window.addEventListener('beforeunload', (e) => { if (S.loadDirty) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('click', async (e) => {
     const el = e.target.closest('[data-act]');
     if (!el) {
@@ -1463,9 +1510,12 @@ function bindEvents() {
       return;
     }
     const a = el.dataset.act, v = el.dataset.v;
+    if (el.tagName === 'A' && el.getAttribute('href') === '#') e.preventDefault();
     if (a && a.startsWith('ar-') && (await ar().onAct(a, el))) return;
+    if (a && a.startsWith('pl-') && (await pl().onAct(a, el))) return;
+    if (a && a.startsWith('st-') && (await st().onAct(a, el))) return;
     switch (a) {
-      case 'bg': if (e.target === el) closeModal(); break;
+      case 'bg': if (e.target === el && downOnBg) closeModal(); break;
       case 'close': closeModal(); break;
       case 'login': await act(() => api.login($('#pw').value)); closeModal(); await boot(); break;
       case 'tab':
@@ -1473,7 +1523,13 @@ function bindEvents() {
         if (v === 'published' && !S.pub) await loadPub();
         if ((v === 'load' || v === 'draft') && !S.load) S.load = await api.loadReport(S.weekId);
         render(); break;
-      case 'week-prev': case 'week-next': S.weekId = addDays(S.weekId, a === 'week-prev' ? -7 : 7); S.pubVersion = null; await loadWeek(); break;
+      case 'week-prev': case 'week-next': await goWeek(addDays(S.weekId, a === 'week-prev' ? -7 : 7)); break;
+      case 'week-now': await goWeek(S.boot.currentWeek); break;
+      case 'goto-set': closeModal(); S.tab = 'settings'; S.conflictsOpen = false; if (v) S.setTab = v; render(); break;
+      case 'multi-open': openMulti(); break;
+      case 'multi-run': await runMulti(); break;
+      case 'multi-stop': S.multi = null; el.disabled = true; el.textContent = 'Останавливаю…'; break;
+      case 'multi-goto': closeModal(); S.tab = 'draft'; await goWeek(v); break;
       case 'view': S.view = v; if (v === 'teachers' && !S.load) S.load = await api.loadReport(S.weekId); render(); break;
       case 'conflicts': if (S.conflictsOpen && S.drawerMode === 'att') { S.drawerMode = 'conf'; renderDrawer(); break; } S.drawerMode = 'conf'; S.conflictsOpen = !S.conflictsOpen; renderDrawer(); break;
       case 'att-open': S.drawerMode = 'att'; S.conflictsOpen = true; S.att = await api.attention(S.weekId).catch(() => S.att); renderDrawer(); break;
@@ -1485,20 +1541,24 @@ function bindEvents() {
       case 'gcard-save': {
         const id = el.dataset.id, g = S.dir.groups.find((x) => x.id === id); const m = $('#modal');
         const val = (n) => (m.querySelector(`[name=${n}]`) || {}).value;
-        Object.assign(g, { name: val('name'), section: val('section'), shiftManual: val('shiftManual') ? +val('shiftManual') : null, courseManual: val('courseManual') || '', dayHours: +val('dayHours') || null, homeRoom: val('homeRoom'), inactive: m.querySelector('[name=inactive]').checked });
-        if (m.querySelector('[name=bellId]')) { const b = val('bellId'); g.bellManual = !!b; if (b) g.bellId = b; }
-        if (m.querySelector('[name=jugurtmo]')) g.jugurtmo = val('jugurtmo') || '';
-        if (await act(() => api.saveDirectory({ groups: S.dir.groups }), 'Группа сохранена')) { closeModal(); await refreshDir(); await loadWeek(); }
+        // только эта группа и только то, что есть в карточке
+        const it = { id, name: val('name'), section: val('section'), shiftManual: val('shiftManual') ? +val('shiftManual') : null, courseManual: val('courseManual') || '', dayHours: +val('dayHours') || null, homeRoom: val('homeRoom'),
+          workDays: $$('[name=wd]:checked', m).map((x) => +x.value), minPairs: +val('minPairs') || null, maxPairs: +val('maxPairs') || null, yearStart: val('yearStart').slice(5) || null, yearEnd: val('yearEnd').slice(5) || null };
+        const lim = dayLimits({ ...g, minPairs: null, maxPairs: null }, null, S.settings);
+        if (it.minPairs && it.minPairs > (it.maxPairs || lim.max)) { toast('Пар в день: «не меньше» больше, чем «не больше»', 'err'); break; }
+        const hide = m.querySelector('[name=inactive]').checked; if (hide !== !!g.inactive) it.inactive = hide;
+        const bs = m.querySelector('[name=bellId]'); if (bs && bs.value !== (g.bellManual ? g.bellId || '' : '')) it.bellId = bs.value;
+        if (m.querySelector('[name=jugurtmo]')) it.kdJugurtmo = val('jugurtmo') || null;
+        if (await act(() => api.saveDirectory({ groups: [it] }), 'Группа сохранена')) { closeModal(); if (PL) PL.stale(); await refreshDir(); await loadWeek(); }
         break;
       }
       case 'gcard-tab': $$('#modal [data-pane]').forEach((x) => (x.hidden = x.dataset.pane !== v)); $$('#modal [data-act=gcard-tab]').forEach((x) => x.classList.toggle('on', x.dataset.v === v)); break;
       case 'tcard-save': {
         const id = el.dataset.id, t = S.dir.teachers.find((x) => x.id === id), m = $('#modal');
         const val = (n) => (m.querySelector(`[name="${n}"]`) || {}).value;
-        t.full = val('full'); t.room = val('room'); t.maxPerDay = +val('maxPerDay') || null;
+
         const avail = [0, 1, 2, 3, 4, 5].map((i) => { const md = val('av-m' + i); if (md === 'off') return 'off'; if (md === 'time') { const f = val('av-f' + i), to = val('av-t' + i); return f || to ? { from: f || null, to: to || null } : null; } return null; });
-        t.avail = avail; t.offDays = [];
-        if (await act(() => api.saveDirectory({ teachers: S.dir.teachers }), 'Сохранено')) { closeModal(); await refreshDir(); await loadWeek(); }
+        if (await act(() => api.saveDirectory({ teachers: [{ id: t.id, full: val('full'), room: val('room'), maxPerDay: +val('maxPerDay') || null, avail, offDays: [] }] }), 'Сохранено')) { closeModal(); if (PL) PL.stale(); await refreshDir(); await loadWeek(); }
         break;
       }
       case 'goto-grp': S.tab = 'dir'; S.dirTab = 'groups'; S.grTab = v; render(); break;
@@ -1516,7 +1576,7 @@ function bindEvents() {
       case 'tch-tab': S.tchTab = v; if (v === 'survey') await loadSurvey(); render(); break;
       case 'journal-load': S.journal = await api.journal().catch(() => []); render(); break;
       case 'cfilter': S.cFilter = v; renderDrawer(); break;
-      case 'goto': S.flash = new Set(el.dataset.ids.split(',')); if (S.view !== 'groups' && S.view !== 'teachers') S.view = 'groups'; S.section = 'all'; S.search = ''; render(); break;
+      case 'goto': S.flash = new Set(el.dataset.ids.split(',')); S.dayF = 'all'; if (S.view !== 'groups' && S.view !== 'teachers') S.view = 'groups'; S.section = 'all'; S.search = ''; render(); break;
       case 'add': { const td = el.closest('td'); openEditor({ groupId: td.dataset.g, day: +td.dataset.d, start: td.dataset.t }); break; }
       case 'edit': if (S.tab === 'draft' && el.dataset.id) openEditor({ id: el.dataset.id }); break;
       case 'ed-save': {
@@ -1554,6 +1614,7 @@ function bindEvents() {
           <button class="btn" data-act="absence">⇄ Отсутствует преподаватель — подобрать замены</button>
           <button class="btn" data-act="apply-graph">📅 Расставить П/П по графику (и убрать уроки из дней практики и каникул)</button>
           <button class="btn" data-act="copy-prev">Скопировать прошлую неделю в черновик</button>
+          <button class="btn" data-act="multi-open">Составить несколько недель…</button>
           ${S.week.published ? '<button class="btn" data-act="reset-pub">Вернуть черновик к опубликованной версии</button>' : ''}
           <button class="btn" data-act="lock-all">🔒 Закрепить все уроки черновика</button><button class="btn" data-act="unlock-all">Открепить все</button>
           <button class="btn danger" data-act="clear-draft">Очистить черновик (кроме 🔒)</button></div><div class="ft"><button class="btn" data-act="close">Закрыть</button></div>`); break;
@@ -1595,7 +1656,7 @@ function bindEvents() {
       case 'avail-open': openAvail(el.dataset.id); break;
       case 'avail-save': {
         const avail = [0, 1, 2, 3, 4, 5].map((d) => { const m = $(`[name=av-m${d}]`).value; return m === 'all' ? null : m === 'off' ? 'off' : { from: $(`[name=av-f${d}]`).value || null, to: $(`[name=av-t${d}]`).value || null }; });
-        await act(() => api.saveDirectory({ teachers: [{ id: el.dataset.id, avail }] }), 'Явка сохранена'); closeModal(); await refreshDir(); await loadWeek(); break;
+        await act(() => api.saveDirectory({ teachers: [{ id: el.dataset.id, avail, offDays: [] }] }), 'Явка сохранена'); closeModal(); await refreshDir(); await loadWeek(); break;
       }
       case 'g-del': case 'g-del-sel': {
         const ids = a === 'g-del' ? [el.dataset.id] : $$('[data-gsel]:checked').map((x) => x.dataset.gsel);
@@ -1641,18 +1702,17 @@ function bindEvents() {
         if (!items.length) { toast('Изменений нет'); break; }
         await act(() => api.saveDirectory({ groups: items }), `Сохранено: ${plural(items.length, 'группа', 'группы', 'групп')}`); await refreshDir(); await loadWeek(); break;
       }
-      case 'goto-dir': S.tab = 'dir'; S.dirTab = el.dataset.dir; S.conflictsOpen = false; if (S.dirTab === 'teachers' || S.dirTab === 'survey') await loadSurvey(); if (S.dirTab === 'setup') S.setup = await api.setup(S.weekId).catch(() => null); render(); break;
+      case 'goto-dir': S.conflictsOpen = false; if (el.dataset.dir === 'setup') { S.tab = 'settings'; S.setTab = 'start'; S.setup = null; render(); break; } S.tab = 'dir'; S.dirTab = el.dataset.dir; if (S.dirTab === 'teachers' || S.dirTab === 'survey') await loadSurvey(); render(); break;
       case 'goto-survey': S.tab = 'dir'; S.dirTab = 'teachers'; S.tchTab = 'survey'; await loadSurvey(); render(); break;
       case 'goto-archive': S.tab = 'import'; S.impArchive = true; S.imp = null; render(); break;
-      case 'gr-rule-add': S.grRules = [...readRules('tr[data-grr]').map((r, i) => ({ ...(S.grRules || S.settings.groupRules || [])[i], ...r })), { field: 'any', contains: '' }]; render(); break;
-      case 'gr-rule-del': { const rs = readRules('tr[data-grr]').map((r, i) => ({ ...(S.grRules || S.settings.groupRules || [])[i], ...r })); rs.splice(+el.dataset.i, 1); S.grRules = rs; render(); break; }
-      case 'gr-rule-save': { const rs = readRules('tr[data-grr]').map((r, i) => ({ ...(S.grRules || S.settings.groupRules || [])[i], ...r })); const res = await act(() => api.saveGroupRules(rs)); if (res) { toast(`Правила применены: ${plural(res.matched, 'группа', 'группы', 'групп')}`); S.grRules = null; await refreshDir(); S.setup = await api.setup(S.weekId); await loadWeek(); } break; }
+      case 'gr-rule-add': S.grRules = [...readGrRules(), { field: 'any', contains: '' }]; render(); break;
+      case 'gr-rule-del': { const rs = readGrRules(); rs.splice(+el.dataset.i, 1); S.grRules = rs; render(); break; }
+      case 'gr-rule-save': { const res = await act(() => api.saveGroupRules(readGrRules())); if (res) { toast(`Правила применены: ${plural(res.matched, 'группа', 'группы', 'групп')}`); S.grRules = null; if (PL) PL.stale(); await refreshDir(); S.setup = null; await loadWeek(); } break; }
       case 'sj-rule-add': S.sjRules = [...readRules('tr[data-sjr]').map((r, i) => ({ ...(S.sjRules || S.settings.subjectRules || [])[i], ...r })), { subject: '' }]; render(); break;
       case 'sj-rule-del': { const rs = readRules('tr[data-sjr]').map((r, i) => ({ ...(S.sjRules || S.settings.subjectRules || [])[i], ...r })); rs.splice(+el.dataset.i, 1); S.sjRules = rs; render(); break; }
       case 'sj-rule-save': { const rs = readRules('tr[data-sjr]').map((r, i) => ({ ...(S.sjRules || S.settings.subjectRules || [])[i], ...r })); const res = await act(() => api.saveSubjectRules(rs), 'Правила предметов сохранены'); if (res) { S.sjRules = null; await refreshDir(); S.setup = await api.setup(S.weekId); await loadWeek(); } break; }
       case 'fix-taught': { if (!(await ask(`Записать расчёт прочитанных часов на ${weekLabel(S.weekId)} как точку отсчёта${$('#fix-over').checked ? ' (введённое вручную перезапишется)' : ''}?`, 'Зафиксировать'))) break; const r = await act(() => api.fixTaught(S.weekId, { source: 'plan', overwrite: $('#fix-over').checked })); if (r) { toast(`Зафиксировано строк: ${r.rows}`); S.setup = await api.setup(S.weekId); S.load = null; render(); } break; }
       case 'prep-next': { const nw = addDays(S.weekId, 7); const r = await act(() => busy('Готовлю неделю…', () => api.prepareWeek(nw, {}))); if (r) { if (r.skipped) toast(`${weekLabel(nw)}: ${r.skipped}`, 'warn'); else { toast(`${weekLabel(nw)}: ${r.lessons} занятий, ошибок ${r.errors}`); S.weekId = nw; S.tab = 'draft'; await loadWeek(); } } break; }
-      case 'ap-save': { const autopilot = { enabled: $('#ap-on').checked, weekday: +$('#ap-wd').value, hour: +$('#ap-h').value, basis: ($('[name=ap-b]:checked') || {}).value || 'prev', autoPublish: $('#ap-pub').checked }; await act(() => api.saveSettings({ autopilot }), autopilot.enabled ? 'Автопилот включён' : 'Сохранено'); await refreshDir(); S.setup = await api.setup(S.weekId); render(); break; }
       case 'sv-common-copy': { const u = commonUrl(S.survey.common.token); const t = el.dataset.plain ? u : commonMsg(u); try { await navigator.clipboard.writeText(t); toast(el.dataset.plain ? 'Ссылка скопирована' : 'Ссылка с текстом скопирована — вставьте в общий чат'); } catch { toast(u); } break; }
       case 'sv-common-on': { S.survey.common = await api.surveyCommon({ enabled: el.checked }); toast(el.checked ? 'Ссылка включена' : 'Ссылка выключена — по ней больше не открыть'); render(); break; }
       case 'sv-common-regen': { if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Точно заменить? Старая перестанет работать'; el.classList.add('danger'); break; } S.survey.common = await api.surveyCommon({ regen: true }); toast('Новая ссылка готова'); render(); break; }
@@ -1667,16 +1727,6 @@ function bindEvents() {
       }
       case 'sv-dec': { const r = await act(() => api.surveyDecide(el.dataset.t, el.dataset.i, el.dataset.a)); if (r) { await loadSurvey(); await refreshDir(); S.load = null; render(); } break; }
       case 'apply-graph': { const r = await act(() => api.applyGraph(S.weekId)); if (r) { toast(`По графику: добавлено дней П/П ${r.added}, убрано уроков ${r.removed}`); closeModal(); await loadWeek(); } break; }
-      case 'gr-sel-all': { const ids = $$('[data-act=gr-sel]').map((x) => x.dataset.id); const all = ids.every((id) => S.grSel.has(id)); ids.forEach((id) => (all ? S.grSel.delete(id) : S.grSel.add(id))); render(); break; }
-      case 'gr-add': {
-        const f = readGraphForm(); if (!f) break;
-        const ids = [...S.grSel]; if (!ids.length) { toast('Отметьте группы', 'err'); break; }
-        const items = ids.map((id) => { const g = S.dir.groups.find((x) => x.id === id); return { id, practice: [...(g.practice || []), { id: 'P' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), from: f.from, to: f.to, days: f.days, restOff: f.restOff, source: 'manual' }] }; });
-        await act(() => api.saveDirectory({ groups: items }), `Период добавлен: ${plural(ids.length, 'группа', 'группы', 'групп')}`); await refreshDir(); await loadWeek(); break;
-      }
-      case 'gr-del': { const g = S.dir.groups.find((x) => x.id === el.dataset.g); await act(() => api.saveDirectory({ groups: [{ id: g.id, practice: (g.practice || []).filter((p) => p.id !== el.dataset.p) }] })); await refreshDir(); render(); break; }
-      case 'hol-add': { const from = $('#hol-from').value, to = $('#hol-to').value || from; if (!from) { toast('Укажите даты', 'err'); break; } await act(() => api.saveSettings({ holidays: [...(S.settings.holidays || []), { from, to, name: $('#hol-name').value.trim() || 'Каникулы' }].sort((a, b) => a.from.localeCompare(b.from)) }), 'Каникулы добавлены'); await refreshDir(); await loadWeek(); break; }
-      case 'hol-del': await act(() => api.saveSettings({ holidays: (S.settings.holidays || []).filter((_, i) => i !== +el.dataset.i) })); await refreshDir(); await loadWeek(); break;
       case 'kd-weeks': await runKdSync({ directory: false, load: false, weeks: true }); S.tab = 'dir'; S.dirTab = 'graph'; render(); break;
       case 'kd-graph': {
         const types = {}; for (const x of $$('[data-act=kd-type]')) if (x.value) types[x.dataset.code] = x.value;
@@ -1707,7 +1757,7 @@ function bindEvents() {
       case 'load-auto': { S.loadRows = readLoadRows().map((r) => (r.id === el.dataset.id ? { ...r, manual: false } : r)); S.loadDirty = true; render(); break; }
       case 'load-del': { S.loadRows = readLoadRows().filter((r) => r.id !== el.dataset.id); S.loadDirty = true; render(); break; }
       // справочники
-      case 'dir-tab': S.dirTab = v; if (v === 'survey' || (v === 'teachers' && !S.survey)) { await loadSurvey(); } if (v === 'kundoluk' && !S.journal) S.journal = await api.journal().catch(() => null); if (v === 'kundoluk') S.pl3 = await api.pl3Status().catch(() => null); if (v === 'teachers' && !S.load) S.load = await api.loadReport(S.weekId).catch(() => null); if (v === 'setup') { S.setup = await api.setup(S.weekId).catch(() => null); S.grRules = null; S.sjRules = null; } render(); break;
+      case 'dir-tab': S.dirTab = v; if (v === 'survey' || (v === 'teachers' && !S.survey)) { await loadSurvey(); } if (v === 'kundoluk' && !S.journal) S.journal = await api.journal().catch(() => null); if (v === 'teachers' && !S.load) S.load = await api.loadReport(S.weekId).catch(() => null); render(); break;
       case 'dir-save': { const k = el.dataset.k; await act(() => api.saveDirectory({ [k]: collectRows(k) }), 'Сохранено'); await refreshDir(); await loadWeek(); break; }
       case 'dir-add': { const k = el.dataset.k; const item = k === 'groups' ? { code: 'НОВАЯ-' + (S.dir.groups.length + 1), name: '', slots: ['08:00', '09:30', '11:00', '12:25'], offDays: [], section: 'Прочие группы' } : k === 'teachers' ? { short: 'Новый П.', full: '', offDays: [] } : { name: 'новый', capacity: null }; await act(() => api.saveDirectory({ [k]: [item] })); await refreshDir(); render(); break; }
       case 'dir-del': await act(() => api.saveDirectory({ [el.dataset.k]: [{ id: el.dataset.id, _delete: true }] })); await refreshDir(); render(); break;
@@ -1718,14 +1768,6 @@ function bindEvents() {
       case 'cleanup-cancel': S.cleanup = null; render(); break;
       case 'cleanup-do': { const r = await act(() => api.cleanupLocal(false)); if (r) { toast(`Удалено: групп ${r.groups.length}, преподавателей ${r.teachers.length}, уроков ${r.lessons}`); S.cleanup = null; await refreshDir(); await loadWeek(); } break; }
       case 'forget-map': if (await ask('Забыть все запомненные соответствия предметов? При следующем импорте они подберутся заново.')) { await act(() => api.forgetSubjectMap(), 'Забыто'); await refreshDir(); render(); } break;
-      case 'settings-save': {
-        const patch = {}; for (const inp of $$('[data-s]')) {
-          const val = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' ? +inp.value : inp.value;
-          const [k, sub] = inp.dataset.s.split('.');
-          if (sub) { patch[k] = patch[k] || { ...(S.settings[k] || {}) }; patch[k][sub] = val; } else patch[k] = val;
-        }
-        await act(() => api.saveSettings(patch), 'Настройки сохранены'); await refreshDir(); await loadWeek(); break;
-      }
       case 'backup': { const d = await act(() => api.backup()); if (d) download(new Blob([JSON.stringify(d, null, 1)], { type: 'application/json' }), `raspisanie-backup-${new Date().toISOString().slice(0, 10)}.json`); break; }
       // импорт
       case 'pick-files': if (e.target.tagName !== 'INPUT') $('#fileInp').click(); break;
@@ -1737,12 +1779,15 @@ function bindEvents() {
   document.addEventListener('change', async (e) => {
     const el = e.target;
     if ((el.id === 'ar-file' || (el.dataset.act || '').startsWith('ar-')) && (await ar().onChange(el))) return;
+    if ((el.dataset.act || '').startsWith('pl-') && (await pl().onChange(el))) return;
+    if (S.tab === 'settings' && !el.closest('#modal') && (await st().onChange(el))) return;
     if (el.id === 'fileInp') return handleFiles(el.files);
-    if (el.id === 'weekDate' && el.value) { S.weekId = isoDate(mondayOf(parseIso(el.value))); await loadWeek(); return; }
-    if (el.id === 'restoreFile' && el.files[0]) { const d = JSON.parse(await el.files[0].text()); if (await ask('Восстановить данные из файла? Текущие будут перезаписаны.')) { await act(() => api.restore(d), 'Восстановлено'); S.weekId = null; await boot(); } return; }
+    if (el.id === 'weekDate' && el.value) { await goWeek(isoDate(mondayOf(parseIso(el.value)))); return; }
+    if (el.id === 'restoreFile' && el.files[0]) { let d; try { d = JSON.parse(await el.files[0].text()); } catch { toast('Это не файл резервной копии', 'err'); el.value = ''; return; } if (await ask('Восстановить данные из файла? Текущие будут перезаписаны.')) { await act(() => api.restore(d), 'Восстановлено'); S.weekId = null; await boot(); } return; }
     if (el.id === 'load-newg' && el.value) { const rows = readLoadRows(); rows.push({ id: 'new' + Date.now(), groupId: el.value, subject: '', teacherIds: [], pairsPerWeek: 1, room: '', subgroup: 0 }); S.loadRows = rows; S.loadDirty = true; render(); return; }
     const a = el.dataset.act;
     if (a === 'section') { S.section = el.value; render(); }
+    else if (a === 'day-f') { S.dayF = el.value; render(); }
     else if (a === 'show-changes') { S.showChanges = el.checked; if (S.showChanges && !S.draftPub) S.draftPub = await api.getVersion(S.weekId); render(); }
     else if (a === 'pub-version') { S.pubVersion = +el.value; await loadPub(S.pubVersion); render(); }
     else if (a === 'pub-compare') { S.pubCompare = el.checked; render(); }
@@ -1750,32 +1795,44 @@ function bindEvents() {
     else if (a === 'imp-g') { S.imp.groupMap[el.dataset.k] = el.value; refreshImport(); }
     else if (a === 'imp-t') { S.imp.teacherMap[el.dataset.k] = el.value; refreshImport(); }
     else if (a === 'imp-s') { if (el.value) S.imp.subjectMap[el.dataset.k] = el.value; else delete S.imp.subjectMap[el.dataset.k]; refreshImport(); }
-    else if (a === 'gr-sel') { if (el.checked) S.grSel.add(el.dataset.id); else S.grSel.delete(el.dataset.id); const n = $('#gr-n'); if (n) n.textContent = S.grSel.size; }
+
     else if (a === 'tsrc') { await act(() => api.saveSettings({ taughtSource: el.value }), 'Источник часов изменён'); await refreshDir(); S.load = null; }
     else if (a === 'jug') { await act(() => api.saveDirectory({ groups: [{ id: el.dataset.g, kdJugurtmo: el.value || null }] }), 'Сохранено'); await refreshDir(); S.setup = await api.setup(S.weekId); render(); }
     else if (a === 'sh-all') { for (const cb of $$('[data-shsel]')) cb.checked = el.checked; }
-    else if (a === 'gr-preset') { S.grForm = { ...(S.grForm || {}), preset: el.value }; render(); }
+
     else if (a === 'imp-only-open') { S.impOnlyOpen = el.checked; render(); }
     else if (a === 'kd-master') { await act(() => api.saveSettings({ kundolukMaster: el.checked }), el.checked ? 'Только данные Kundoluk' : 'Разрешены свои группы и предметы'); await refreshDir(); await loadWeek(); }
-    else if (el.closest('tr[data-row]')) { S.loadRows = readLoadRows(); S.loadDirty = true; const b = $('[data-act=load-save]'); if (b) b.disabled = false; }
+    else if (el.closest('tr[data-row]')) { S.loadRows = readLoadRows(); S.loadDirty = true; const b = $('[data-act=load-save]'); if (b) b.disabled = false; renderTop(); }
   });
 
-  let st;
+  let tm0;
   document.addEventListener('input', (e) => {
-    if (ar().onInput(e.target)) return;
-    if (e.target.dataset.act === 'gr-q' || e.target.dataset.act === 't-q') { const k = e.target.dataset.act === 'gr-q' ? 'grQ' : 'tQ', a0 = e.target.dataset.act; clearTimeout(st); const pos = e.target.selectionStart; st = setTimeout(() => { S[k] = e.target.value; render(); const x = $(`[data-act=${a0}]`); if (x) { x.focus(); x.setSelectionRange(pos, pos); } }, 250); }
+    if (ar().onInput(e.target) || pl().onInput(e.target)) return;
+    if (e.target.dataset.act === 'gr-q' || e.target.dataset.act === 't-q') { const k = e.target.dataset.act === 'gr-q' ? 'grQ' : 'tQ', a0 = e.target.dataset.act; clearTimeout(tm0); const pos = e.target.selectionStart; tm0 = setTimeout(() => { S[k] = e.target.value; render(); const x = $(`[data-act=${a0}]`); if (x) { x.focus(); x.setSelectionRange(pos, pos); } }, 250); }
     if (e.target.dataset.act === 'one-sel') { S.oneG = e.target.value; render(); return; }
-    if (e.target.dataset.act === 'search') { clearTimeout(st); const pos = e.target.selectionStart; st = setTimeout(() => { S.search = e.target.value; render(); const s = $('[data-act=search]'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }
+    if (e.target.dataset.act === 'search') { clearTimeout(tm0); const pos = e.target.selectionStart; tm0 = setTimeout(() => { S.search = e.target.value; render(); const s = $('[data-act=search]'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }
   });
 
   // drag & drop
   let dragId = null;
   document.addEventListener('dragstart', (e) => {
-    const c = e.target.closest && e.target.closest('.lesson[draggable]'); if (!c) return;
+    const c = e.target.closest && e.target.closest('.lesson[draggable], td.practice[draggable]'); if (!c) return;
     dragId = c.dataset.id; c.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId);
     // подсветка: куда можно перенести (преподаватель и кабинет свободны)
-    const l = S.week.draft.find((x) => x.id === dragId); if (!l || l.allDay) return;
+    const l = S.week.draft.find((x) => x.id === dragId); if (!l) return;
     const gm = G(), tm = T();
+    if (l.allDay) { // день П/О: на какой день его можно перенести
+      const g = gm.get(l.groupId) || {}, plan = weekPlan(g, S.weekId, S.settings), sp = groupSpan(g, S.settings.lessonMinutes || 80);
+      for (let day = 0; day < 6; day++) {
+        if (day === l.day) continue;
+        const mine = S.week.draft.filter((x) => x.groupId === l.groupId && x.day === day), rest = S.week.draft.filter((x) => x.groupId !== l.groupId);
+        const bm = busyMaps(rest, l.id, day, null, l.groupId, true);
+        const bad = plan[day] !== 'study' ? ['не учебный день группы'] : mine.some((x) => x.locked) ? ['есть закреплённые уроки'] : [...(l.teacherIds || []).filter((t) => bm.teachers.has(t)).map((t) => `${(tm.get(t) || {}).short} ведёт у ${bm.teachers.get(t)}`), ...(l.teacherIds || []).filter((t) => tm.get(t) && !canTeach(tm.get(t), day, sp.s, sp.e)).map((t) => `${(tm.get(t) || {}).short} не приходит`)];
+        const back = mine.filter((x) => !x.allDay).flatMap((x) => { const b2 = busyMaps(rest, x.id, l.day, x.start, l.groupId, false); return (x.teacherIds || []).filter((t) => b2.teachers.has(t)).map((t) => `${(tm.get(t) || {}).short}: в ${DAYS_SHORT[l.day]} уже ведёт у ${b2.teachers.get(t)}`); });
+        for (const td of $$(`td[data-g="${l.groupId}"][data-d="${day}"]`)) { td.classList.add(bad.length ? 'dz-bad' : back.length ? 'dz-warn' : mine.length ? 'dz-swap' : 'dz-ok'); td.title = [...bad, ...back].join('; ') || (mine.length ? `Поменять местами с ${DAYS_SHORT[day]}` : 'Свободный день'); }
+      }
+      return;
+    }
     for (const td of $$(`td.cell[data-g="${l.groupId}"]`)) {
       if (!td.dataset.t) continue;
       const day = +td.dataset.d, start = td.dataset.t;
@@ -1796,21 +1853,24 @@ function bindEvents() {
     }
   });
   document.addEventListener('dragend', () => { dragId = null; $$('.dragging').forEach((x) => x.classList.remove('dragging')); $$('td.drop').forEach((x) => x.classList.remove('drop')); $$('td.dz-ok,td.dz-bad,td.dz-swap,td.dz-warn').forEach((x) => { x.classList.remove('dz-ok', 'dz-bad', 'dz-swap', 'dz-warn'); x.removeAttribute('title'); }); });
+  // куда можно отпустить: пара — на место другой пары, день П/О — на любой учебный день своей группы
+  const dropTo = (e) => {
+    const td = dragId && e.target.closest && e.target.closest('td[data-g][data-d]'), l = td && S.week.draft.find((x) => x.id === dragId);
+    if (!l || l.groupId !== td.dataset.g) return null;
+    return l.allDay ? (weekPlan(G().get(l.groupId), S.weekId, S.settings)[+td.dataset.d] === 'study' ? { td, l } : null) : td.dataset.t ? { td, l } : null;
+  };
   document.addEventListener('dragover', (e) => {
-    const td = e.target.closest && e.target.closest('td.cell');
-    if (!td || !dragId || !td.dataset.t) return;
-    const l = S.week.draft.find((x) => x.id === dragId);
-    if (!l || l.groupId !== td.dataset.g) return;
+    const to = dropTo(e); if (!to) return;
+    const { td } = to;
     e.preventDefault(); $$('td.drop').forEach((x) => x !== td && x.classList.remove('drop')); td.classList.add('drop');
   });
   document.addEventListener('drop', async (e) => {
-    const td = e.target.closest && e.target.closest('td.cell');
-    if (!td || !dragId) return;
+    const to = dropTo(e); if (!to) return;
+    const { td, l } = to;
     e.preventDefault();
-    const l = S.week.draft.find((x) => x.id === dragId);
-    if (!l || (l.day === +td.dataset.d && l.start === td.dataset.t)) return;
+    if (l.day === +td.dataset.d && (l.allDay || l.start === td.dataset.t)) return;
     const r = await act(() => api.moveLesson(S.weekId, dragId, { day: +td.dataset.d, start: td.dataset.t }));
-    if (r && r.swapped) toast('Уроки поменялись местами');
+    if (r && r.swapped) toast(l.allDay ? 'Дни поменялись местами' : 'Уроки поменялись местами');
     await loadWeek();
   });
   // перетаскивание файлов
@@ -1828,8 +1888,12 @@ function bindEvents() {
   document.addEventListener('keydown', async (e) => {
     if (e.key === 'Escape') { closeModal(); if (S.conflictsOpen) { S.conflictsOpen = false; renderDrawer(); } }
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if (e.key === 'Enter' && document.activeElement.id === 'pw') { $('[data-act=login]').click(); return; }
     if (typing) { if (e.key === 'Enter' && S._edit && document.activeElement.closest('#ed')) $('[data-act=ed-save]').click(); return; }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && S.week && S.week.canUndo) { e.preventDefault(); const r = await act(() => api.undo(S.weekId)); if (r) toast('Отменено: ' + r.label); await loadWeek(); }
+    // по месту клавиши, а не по букве — работает и в русской раскладке
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.code !== 'KeyZ' || $('#modal .modal')) return;
+    if (S.tab === 'plan') { e.preventDefault(); await pl().undo(); return; }
+    if (S.tab === 'draft' && S.week && S.week.canUndo) { e.preventDefault(); const r = await act(() => api.undo(S.weekId)); if (r) toast('Отменено: ' + r.label); await loadWeek(); }
   });
 }
 
