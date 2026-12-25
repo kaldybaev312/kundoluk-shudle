@@ -2,7 +2,7 @@
 // недели группы карточками, как на сайте, и просмотр опубликованного — в том числе прошедших недель.
 import { DAYS, addDays, fmtDM, weekLabel, localNow } from '../lib/util.js';
 import { KD } from './kundoluk.js';
-import { bellFor, signOf, gradeWeeks, readWeek, runWeek, sendSub, weekState } from './kundoluk-push.js';
+import { bellFor, signOf, gradeWeeks, readWeek, runWeek, sendSub, cancelSub, weekState } from './kundoluk-push.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const dmy = (d) => (d ? `${fmtDM(d.slice(0, 10))}.${d.slice(0, 4)}` : '');
@@ -100,15 +100,18 @@ export function createKdUI(ctx) {
     return `<div class="card" style="margin-top:14px"><div class="hd"><h3>⇄ Замены этой недели</h3><div class="spacer"></div>${wait.length ? `<button class="btn ${wait.some((s) => s.toStaffSubjectId) ? 'primary' : ''} sm" data-act="kw-subs" ${KD.alive() ? '' : 'disabled'}>Отправить в Kundoluk (${wait.length})</button>` : ''}</div><div class="bd">
       <p class="hint" style="margin-top:0">В Kundoluk меняется только этот урок, остальное расписание остаётся как есть. Неделя должна быть там опубликована.</p>
       ${p.subs.map((s) => { const r = res[s.lessonId]; return `<div class="kwsub"><span>${line(s)}</span>${s.sent ? '<span class="badge ok">отправлено</span>' : r && r.error ? `<span class="st-over">${esc(r.error)}</span> <button class="btn sm" data-act="kw-sub-done" data-id="${s.lessonId}">Оформил на сайте</button>` : `<button class="btn sm" data-act="kw-sub" data-id="${s.lessonId}" ${KD.alive() ? '' : 'disabled'}>Отправить</button>`}</div>`; }).join('')}
-      ${(p.stale || []).length ? `<div class="note warn">В программе замену сняли или изменили, а в Kundoluk она осталась — отмените её на сайте в «Замена преподавателей»:${p.stale.map((x) => `<div>• ${esc(x.text)} <a href="#" data-act="kw-stale" data-id="${x.lessonId}">отменил</a></div>`).join('')}</div>` : ''}
+      ${(p.stale || []).some((x) => !p.subs.some((y) => y.lessonId === x.lessonId)) ? `<div class="note warn">В программе замену сняли, а в Kundoluk она осталась:${p.stale.filter((x) => !p.subs.some((y) => y.lessonId === x.lessonId)).map((x) => `<div class="kwsub"><span>${esc(x.text)}</span><button class="btn sm" data-act="kw-cancel" data-id="${x.lessonId}" ${KD.alive() ? '' : 'disabled'}>Отменить в Kundoluk</button> <a href="#" data-act="kw-stale" data-id="${x.lessonId}">уже отменена на сайте</a></div>`).join('')}</div>` : ''}
       ${(p.off || []).length ? `<div class="note">Не проводятся: ${p.off.map((x) => `${dmy(x.date).slice(0, 5)} ${esc(x.start || '')} ${esc(x.group)} ${esc(x.subject)}`).join('; ')}. Если неделя уже идёт, Kundoluk такой урок сам не уберёт: отметьте это в журнале на сайте.</div>` : ''}</div></div>`;
   }
+  const markOf = (s) => ({ to: s.toId, g: s.groupId, date: s.date, bell: s.bell, gradeName: s.gradeName, text: `${dmy(s.date).slice(0, 5)} ${s.bell.slice(0, 5)} ${s.group} ${s.subject}: ${s.from} → ${s.to}` });
   async function subs(ids) {
     const k = K(), list = k.plan.subs.filter((s) => !s.sent && (!ids || ids.includes(s.lessonId))), marks = {}, w = S.weekId; if (!list.length) return;
     if (!(await ask(`Отправить в Kundoluk ${plural(list.length, 'замену', 'замены', 'замен')}? Изменятся только эти уроки.`, 'Отправить'))) return;
     k.subs = k.subs || {};
-    await act(() => busy('Отправляю замены…', async () => { for (const s of list) { let r; try { r = await sendSub(s, { today: today() }); } catch (e) { if (e.auth || e.bridge) throw e; r = { state: 'error', error: e.message }; } k.subs[s.lessonId] = r; if (r.state === 'sent' || r.state === 'already') marks[s.lessonId] = { to: s.toId, g: s.groupId, text: `${dmy(s.date).slice(0, 5)} ${s.bell.slice(0, 5)} ${s.group} ${s.subject}: ${s.from} → ${s.to}` }; } }));
-    if (Object.keys(marks).length) await act(() => api.kundolukSubs(w, marks)); const n = Object.keys(marks).length, bad = list.length - n;
+    await act(() => busy('Отправляю замены…', async () => { for (const s of list) { let r; try { // заменяющего сменили: сначала снимаем прежнюю замену
+        const old = (k.plan.stale || []).find((x) => x.lessonId === s.lessonId); if (old) { const c = await cancelSub(old, { today: today() }); if (c.error) { k.subs[s.lessonId] = { state: c.state, error: `прежняя замена не снята: ${c.error}` }; continue; } marks[s.lessonId] = null; }
+        r = await sendSub(s, { today: today() }); } catch (e) { if (e.auth || e.bridge) throw e; r = { state: 'error', error: e.message }; } k.subs[s.lessonId] = r; if (r.state === 'sent' || r.state === 'already') marks[s.lessonId] = markOf(s); } }));
+    if (Object.keys(marks).length) await act(() => api.kundolukSubs(w, marks)); const n = Object.values(marks).filter(Boolean).length, bad = list.length - n;
     toast(bad ? `Отправлено ${n}, не удалось ${bad} — причина рядом с заменой` : `Отправлено замен: ${n}`, bad ? 'err' : ''); k.key = null; await loadWeek(); await load(); render();
   }
 
@@ -181,7 +184,12 @@ export function createKdUI(ctx) {
       case 'kw-stop': k.stop = true; render(); return true;
       case 'kw-subs': await subs(null); return true;
       case 'kw-sub': await subs([id]); return true;
-      case 'kw-sub-done': { const s = k.plan.subs.find((x) => x.lessonId === id); if (await act(() => api.kundolukSubs(S.weekId, { [id]: { to: s.toId, g: s.groupId, text: `${dmy(s.date).slice(0, 5)} ${s.bell.slice(0, 5)} ${s.group} ${s.subject}: ${s.from} → ${s.to}` } }), 'Отмечено')) { k.key = null; await loadWeek(); render(); } return true; }
+      case 'kw-sub-done': { const s = k.plan.subs.find((x) => x.lessonId === id); if (await act(() => api.kundolukSubs(S.weekId, { [id]: markOf(s) }), 'Отмечено')) { k.key = null; await loadWeek(); render(); } return true; }
+      case 'kw-cancel': {
+        const x = k.plan.stale.find((y) => y.lessonId === id); if (!x || !(await ask(`Отменить в Kundoluk замену: ${x.text}? Урок вернётся прежнему преподавателю.`, 'Отменить замену'))) return true;
+        const r = await act(() => busy('Отменяю замену…', () => cancelSub(x, { today: today() }))); if (!r) return true;
+        if (r.error) toast(r.error, 'err'); else if (await act(() => api.kundolukSubs(S.weekId, { [id]: null }), r.state === 'none' ? 'В Kundoluk этой замены уже нет' : 'Замена отменена')) { k.key = null; await loadWeek(); render(); } return true;
+      }
       case 'kw-stale': if (await act(() => api.kundolukSubs(S.weekId, { [id]: null }), 'Отмечено')) { k.key = null; await loadWeek(); render(); } return true;
       default: return false;
     }

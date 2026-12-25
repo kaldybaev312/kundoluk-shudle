@@ -11,6 +11,7 @@
 // там меняется только один урок — «Замена преподавателей» (newunistaffreplace).
 // Публикуется только СВОЙ жүгүртмө («Kundoluk+ 11.01–16.01») и только если все уроки записаны и сверены.
 import { KD } from './kundoluk.js';
+import { nameKey } from '../lib/pl3.js';
 
 export const KNOWN = [[/savejugurtmoitem/i, 'сохранение урока'], [/deletejugurtmoitem/i, 'удаление урока'], [/newjugurtmomain/i, 'создание жүгүртмө'], [/newunistaffreplace/i, 'замена преподавателя'], [/cancelunistaffreplace/i, 'отмена замены'], [/updatejugurtmomain/i, 'название и звонки жүгүртмө'], [/updateunischeduleweek/i, 'выбор жүгүртмө для недели'],
   [/insertnewunischeduleweek/i, 'создание недели'], [/filljugurtmoday/i, 'заполнение дня (кнопкой)'], [/analyzeunischedulepublishconflicts/i, 'проверка накладок'], [/publishunischeduleweek/i, 'публикация недели'], [/gradeschedulepublishdata/i, 'список недель группы']];
@@ -121,6 +122,9 @@ export function weekState(w, today) {
 }
 const plain = (h) => String(h || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
 const okRes = (r) => !!r && r.success !== false;
+// коды ошибок и виды накладок — как их называет сайт
+const PUB_ERR = { WEEK_NOT_FOUND: 'недели нет в базе Kundoluk', GRADE_NOT_FOUND: 'группа в Kundoluk не найдена или неактивна', WEEK_ITEM_NOT_FOUND: 'недели нет в графике учебного процесса', JUGURTMO_NOT_FOUND: 'жүгүртмө не найден', JUGURTMO_EMPTY: 'жүгүртмө пустой', USER_NO_ORGANIZATION: 'у вашего входа не указано учебное заведение', UNAUTHORIZED_SCHOOL: 'у вашего входа нет прав публиковать расписание', WEEK_IN_PAST: 'неделя уже прошла' };
+const CLASH = { STAFF: 'преподаватель', ROOM: 'кабинет', GRADE_DUPLICATE: 'дубль урока', GROUP: 'подгруппа' };
 
 /** Опубликовать неделю группы. force — несмотря на накладки, которые показал Kundoluk */
 export async function publishGroup({ gradeId, weekId, mainId, today, changed = true, force = false }, { call = (p, b, m) => KD.api(p, b, m) } = {}) {
@@ -133,9 +137,9 @@ export async function publishGroup({ gradeId, weekId, mainId, today, changed = t
     w = await get(); if (!w || !w.id || !same(w.mainId, mainId)) return { state: 'error', error: 'жүгүртмө не поставился на неделю' };
   }
   const c = (await call(`/unischedule/analyzeunischedulepublishconflicts?weekId=${q(w.id)}&gradeId=${q(gradeId)}`, null, 'GET')) || {}, cs = list(c.conflicts);
-  if ((c.hasConflicts || cs.length) && !force) return { state: 'conflict', conflicts: cs.map((x) => plain(x.why || x.which) || 'накладка') };
+  if ((c.hasConflicts || cs.length) && !force) return { state: 'conflict', conflicts: cs.map((x) => `${CLASH[x.conflictType] ? CLASH[x.conflictType] + ': ' : ''}${plain(x.why || x.which) || 'накладка'}`) };
   const p = await call(`/unischedule/publishunischeduleweek?weekId=${q(w.id)}&gradeId=${q(gradeId)}`, {});
-  if (!okRes(p)) return { state: 'error', error: plain((p || {}).errorMessage) || 'Kundoluk не опубликовал неделю' };
+  if (!okRes(p)) return { state: 'error', error: PUB_ERR[(p || {}).errorCode] || plain((p || {}).errorMessage) || 'Kundoluk не опубликовал неделю' };
   w = await get(); if (!w || !w.published || !same(w.mainId, mainId)) return { state: 'error', error: 'Kundoluk ответил «опубликовано», но на неделе стоит другое расписание' };
   return { state: 'published', created: +p.scheduleItemsCreated || 0, deleted: +p.scheduleItemsDeleted || 0, at: w.at };
 }
@@ -165,6 +169,20 @@ export async function runWeek(groups, { name, rooms, weekId = null, today = null
 }
 export const writeAll = (groups, o) => runWeek(groups, { ...o, publish: false });
 
+// действующая замена этого урока в списке Kundoluk
+async function findSub(s, { call }) {
+  const xs = list(((await call('/unischedule/getunistaffreplacedatagridlistpaged', { skip: 0, take: 300, requireTotalCount: true, sort: [{ selector: 'lessonDay', desc: true }] })) || {}).data);
+  return xs.find((x) => x.isActive && String(x.lessonDay).slice(0, 10) === s.date && span(x.bell) === s.bell && String(x.gradeName || '').trim() === String(s.gradeName || '').trim()) || null;
+}
+/** Отменить отправленную замену: урок возвращается прежнему преподавателю */
+export async function cancelSub(s, { today, call = (p, b, m) => KD.api(p, b, m) } = {}) {
+  if (!s.date || !s.bell || !s.gradeName) return { state: 'manual', error: 'отмените на сайте в «Замена преподавателей»' };
+  if (s.date < today) return { state: 'past', error: 'урок уже прошёл — Kundoluk не отменяет такие замены' };
+  const x = await findSub(s, { call }); if (!x) return { state: 'none' }; // замены там уже нет
+  const r = (await call(`/unischedule/cancelunistaffreplace?objectId=${q(x.objectId)}`, {})) || {};
+  return r.isSuccess ? { state: 'cancelled' } : { state: 'error', error: plain(r.message) || 'Kundoluk не отменил замену' };
+}
+
 /**
  * Замена одного урока в опубликованной неделе: остальное расписание не меняется.
  * s — запись из plan.subs: { date, bell, gradeName, staffSubjectId, toStaffSubjectId, swap }
@@ -175,7 +193,10 @@ export async function sendSub(s, { today, call = (p, b, m) => KD.api(p, b, m) } 
   const r = (await call('/unischedule/getlessonsforstaffsubject', { staffSubjectId: s.staffSubjectId, fromDate: s.date, toDate: s.date })) || {};
   const at = list(r.lessons).filter((x) => String(x.lessonDay).slice(0, 10) === s.date && span(x.bell) === s.bell), mine = at.filter((x) => String(x.gradeName || '').trim() === String(s.gradeName || '').trim()), hit = mine.length ? mine : at.length === 1 && !at[0].gradeName ? at : [];
   if (!hit.length) return { state: 'none', error: 'в опубликованном расписании Kundoluk этого урока нет — сначала опубликуйте неделю' };
-  if (hit.every((x) => x.alreadyReplaced)) return { state: 'already' };
+  if (hit.every((x) => x.alreadyReplaced)) { // замена уже стоит: та же — хорошо, другая — сами не меняем
+    const now = await findSub(s, { call }), key = (x) => nameKey(x).split(' ').slice(0, 2).join(' ');
+    return now && s.toFull && key(now.replaceStaffName) === key(s.toFull) ? { state: 'already' } : { state: 'other', error: `в Kundoluk на этом уроке уже стоит замена${now ? `: ${plain(now.replaceStaffName)}` : ''} — отмените её на сайте в «Замена преподавателей»` };
+  }
   const ids = hit.filter((x) => !x.alreadyReplaced).map((x) => x.scheduleItemId), who = list(await call('/unischedule/getavailablereplacementstaff', { staffSubjectId: s.staffSubjectId, scheduleItemIds: ids, isSubjectReplace: !!s.swap, fromDate: s.date, toDate: s.date })).find((x) => same(x.staffSubjectId, s.toStaffSubjectId));
   if (!who) return { state: 'manual', error: 'Kundoluk не предлагает этого преподавателя на замену' };
   if (who.isFullyAvailable === false) return { state: 'busy', error: 'в Kundoluk у заменяющего в это время другое занятие' };
