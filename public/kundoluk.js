@@ -12,9 +12,9 @@
 // Токен хранится только во вкладке программы (sessionStorage), на сервер не уходит.
 
 export const KD_ORIGIN = 'https://kundoluk.edu.gov.kg';
-const V = 's1';
+const V = 's2'; // s2 — мост умеет записывать урок в жүгүртмө и видит этот запрос на сайте; у старой закладки этого нет
 const SS = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch { /* */ } } };
-export const PATH_RE = '^\\/(?:(?:UniStaffLoad|grade|adminschedule|room|bell|subject|subjectgroup|unischedule|uni|staff)\\/[A-Za-z]+|journal\\/GetStaffJournalScheduleWeekly|account\\/refreshsession)(?:\\?[\\w=&.%-]*)?$';
+export const PATH_RE = '^\\/(?:(?:UniStaffLoad|grade|adminschedule|room|bell|subject|subjectgroup|unischedule|uni|staff)\\/[A-Za-z]+|journal\\/GetStaffJournalScheduleWeekly|jugurtmo\\/(?:savejugurtmoitem|bridgecheck)|account\\/refreshsession)(?:\\?[\\w=&.%-]*)?$';
 
 export function jwtPayload(t) {
   try {
@@ -129,6 +129,8 @@ export const KD = {
     }
     return this._relayCall(path, method, body);
   },
+  /** Закладка новая? Старая не умеет записывать уроки. На сайт Kundoluk запрос не уходит — отвечает сам мост */
+  async canWrite() { try { return !!(await this.api('/jugurtmo/bridgecheck')); } catch (e) { if (/путь запрещён/.test(e.message)) return false; throw e; } },
   /** Запрос к API Kundoluk → actionResult */
   async api(path, body = {}, method = 'POST') {
     const r = await this.call(path, { method, body: method === 'GET' ? null : JSON.stringify(body) });
@@ -160,7 +162,7 @@ export function bookmarkletCode(appUrl, appOrigin) {
   + `const S=sub(t),cur=()=>all().find(x=>sub(x)===S)||null;`
   + `const W=window.__ksBridge=window.__ksBridge||{chs:{},cap:0};W.on=true;W.f=W.f||window.fetch.bind(window);`
   + `const ok=p=>new RegExp(${JSON.stringify(PATH_RE)}).test(String(p));`
-  + `const exec=async m=>{if(!ok(m.path))return{status:403,text:'{"resultMessage":"Мост: путь запрещён"}'};const tk=cur();`
+  + `const exec=async m=>{if(!ok(m.path))return{status:403,text:'{"resultMessage":"Мост: путь запрещён"}'};if(m.path==='/jugurtmo/bridgecheck')return{status:200,text:JSON.stringify({actionResult:V})};const tk=cur();`
   + `if(!tk)return{status:401,text:'{"resultMessage":"Сессия Kundoluk закончилась"}'};`
   + `try{const r=await W.f('/api'+m.path,{method:m.method==='GET'?'GET':'POST',headers:{'Content-Type':'application/json',Accept:'application/json',CurrentLanguage:'ru',Authorization:'Bearer '+tk},body:m.method==='GET'?undefined:(m.body==null?'{}':m.body)});`
   + `return{status:r.status,text:await r.text()}}catch(err){return{status:0,text:String(err)}}};`
@@ -181,7 +183,7 @@ export function bookmarkletCode(appUrl, appOrigin) {
   // выход на сайте Kundoluk → мост выключается
   + `if(!W.watch){W.watch=setInterval(()=>{if(W.on&&!cur())stop()},5000)}`
   // запросы записи на странице Kundoluk (жүгүртмө, нагрузка, звонки) — чтобы подключить запись расписания; токены вырезаются
-  + `if(!W.hook){W.hook=1;const WR=/\\/api\\/(unischedule|adminschedule|uni|bell|room|subjectgroup|UniStaffLoad|grade|schedule)\\/(?![Gg]et|[Qq]uery)(?![A-Za-z]*List)[A-Za-z]+/;`
+  + `if(!W.hook){W.hook=1;const WR=/\\/api\\/(unischedule|jugurtmo[a-z]*|adminschedule|uni|bell|room|subjectgroup|UniStaffLoad|grade|schedule)\\/(?![Gg]et|[Qq]uery)(?![A-Za-z]*List)[A-Za-z]+/;`
   + `const mask=x=>{try{return String(x==null?'':x).replace(R,'<token>').slice(0,8000)}catch(e){return''}};`
   + `const send=item=>{if(!W.on||!W.ch||/LogActivity/.test(item.path))return;W.cap++;badge();W.f(RL+'capture',{method:'POST',body:JSON.stringify({ch:W.ch,item})}).catch(()=>{})};`
   + `const pth=u=>{try{const U=new URL(u,location.href);return U.origin===location.origin?U.pathname+U.search:''}catch(e){return''}};`

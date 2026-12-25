@@ -8,7 +8,7 @@ import { matchGroupRule } from '../lib/rules.js';
 import { groupInfo } from '../lib/groupinfo.js';
 import { weekPlan, groupCourse, dayHoursOf, practiceHoursOf, isAway, COURSE_NAMES, periodLabel, dayLimits, workDaysOf, workDaysSrc, trainingLabel } from '../lib/calendar.js';
 import { KD, syncFromKundoluk } from './kundoluk.js';
-import { pushReady, pushSchedule, sortCaptures } from './kundoluk-push.js';
+import { pushReady, pushSchedule, sortCaptures, writeGroup, bellFor } from './kundoluk-push.js';
 import { createArchiveUI } from './archive-ui.js';
 import { createPlanUI } from './plan-ui.js';
 import { createSettingsUI } from './settings-ui.js';
@@ -358,7 +358,7 @@ function renderStepper() {
     { k: 'att', t: 'Внимание', ok: n > 0 && !att, bad: at.items.some((x) => x.sev === 'err'), v: att ? plural(att, 'пункт', 'пункта', 'пунктов') : 'всё в порядке', act: ['att-open', 'Смотреть'], tip: 'Нагрузка недели, отставание до конца года, анкеты, настройка — одним списком.' },
     at.requests ? { k: 'subs', t: 'Замены', ok: false, bad: true, v: plural(at.requests, 'заявка', 'заявки', 'заявок'), act: ['rq-open', 'Ответить'], tip: 'Преподаватели сообщили, что не смогут провести занятия. Подберите замену или отклоните.' } : { k: 'subs', t: 'Замены', ok: true, v: subs || canc ? `замен ${subs}${canc ? `, не проведено ${canc}` : ''}` : 'нет', act: ['absence', 'Замена…'], tip: 'Заболел преподаватель — выберите его и дни: программа подберёт замены на все его уроки.' },
     { k: 'pub', t: 'Публикация', ok: !!w.published && !w.pendingChanges.total, v: w.published ? (pend ? `v${w.published.version} + ${pend} изм.` : `v${w.published.version}`) : 'не опубликовано', act: n && (!w.published || pend) ? ['publish', 'Опубликовать'] : null, tip: 'Опубликованную версию видят преподаватели (по своей ссылке) и журнал Kundoluk+.' },
-    { k: 'kd', t: 'Kundoluk', ok: pushReady(), v: pushReady() ? 'запись включена' : 'запись не подключена', act: null, tip: 'Запись уроков в Kundoluk включится, когда мост поймает запрос сохранения урока в жүгүртмө.' },
+    { k: 'kd', t: 'Kundoluk', ok: pushReady(), v: pushReady() ? 'запись включена' : 'пробная запись', act: null, tip: 'Пока можно записать одну группу на пробу: Справочники → Kundoluk.' },
   ];
   const next = steps.find((x) => !x.ok && x.act);
   return `<div class="stepper">${steps.map((x, i) => `<div class="step ${x.ok ? 'done' : x.bad ? 'bad' : ''} ${next === x ? 'next' : ''}" title="${esc(x.tip)}"><span class="num">${x.ok ? '✓' : i + 1}</span><div class="txt"><b>${x.t}</b><span>${esc(x.v)}</span></div>${x.act ? `<button class="btn sm ${next === x ? 'primary' : 'ghost'}" data-act="${x.act[0]}">${x.act[1]}</button>` : ''}</div>`).join('<i class="arr">›</i>')}</div>`;
@@ -784,7 +784,7 @@ async function openPublish() {
     const plan = await api.kundolukPlan(S.weekId, 'draft').catch(() => null);
     const stat = plan ? `готово к записи ${plan.ready} из ${plan.total} уроков${plan.problems.length ? ` (${esc(plan.problems[0].msg)}${plan.problems.length > 1 ? ' и др.' : ''})` : ''}` : '';
     if (!KD.loggedIn()) kd = `<div class="note">Kundoluk: <a href="#" data-act="kd-connect">войдите через «⚡»</a>, чтобы публикация сразу шла в Kundoluk.${stat ? ' ' + stat + '.' : ''}</div>`;
-    else if (!pushReady()) kd = `<div class="note warn">Kundoluk: ${stat}. Запись в Kundoluk подключится, когда мост поймает запрос сохранения расписания (Справочники → Kundoluk).</div>`;
+    else if (!pushReady()) kd = `<div class="note warn">Kundoluk: ${stat}. Пока можно записать одну группу на пробу: Справочники → Kundoluk.</div>`;
     else kd = `<label class="check"><input type="checkbox" id="pub-kd" ${KD.alive() ? 'checked' : 'disabled'}> Сразу записать в Kundoluk — ${stat}${KD.alive() ? '' : ' (мост не подключён)'}</label>`;
   }
   const gm = G(), tm = T();
@@ -1116,10 +1116,9 @@ function renderKdTab() {
           ${[...new Set([...(rep.load ? rep.load.groupsNew : []), ...(rep.directory ? rep.directory.groupsNew : [])])].length ? `<details><summary class="hint">Группы есть в Kundoluk, но не было в Excel</summary><div class="hint">${[...new Set([...(rep.load ? rep.load.groupsNew : []), ...(rep.directory ? rep.directory.groupsNew : [])])].map(esc).join(', ')}</div></details>` : ''}` : ''}
       </div></div>
       <div class="card"><div class="hd"><h3>Запись расписания в Kundoluk</h3></div><div class="bd">
-        ${pushReady() ? '<div class="note ok">Подключено: «Опубликовать» сразу записывает расписание в Kundoluk.</div>' : `<div class="note warn">Ещё не подключено: неизвестен запрос, которым Kundoluk сохраняет урок в расписании («Жүгүртмө»). Мост его поймает сам:</div>
-        <ol style="margin:4px 0;padding-left:20px;line-height:1.7"><li>Включите мост (закладка «⚡» на вкладке Kundoluk).</li><li>В Kundoluk откройте расписание группы, вручную поставьте предмет в одну клетку и сохраните. Кнопка «заполнить день» не подходит: она не показывает, как сохраняется отдельный урок.</li><li>Нажмите здесь «Показать пойманные» → «Скопировать» и пришлите Claude.</li></ol>`}
+        ${renderKdTry()}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0"><button class="btn" data-act="kd-captures" ${i ? '' : 'disabled'}>Показать пойманные запросы</button>${(S.kdCaptures || []).length ? '<button class="btn" data-act="kd-copy">Скопировать</button>' : ''}<button class="btn" data-act="kd-plan">Проверить готовность черновика</button></div>
-        ${S.kdCaptures && S.kdCaptures.length ? (() => { const c = sortCaptures(S.kdCaptures); return `<div class="note ${c.fresh.length ? 'ok' : 'warn'}">${c.known.length ? `Поймано и уже известно: ${c.known.map((k) => k.name).join(', ')}.<br>` : ''}${c.fresh.length ? `<b>Есть новые запросы: ${c.fresh.length}.</b> Среди них может быть сохранение урока — нажмите «Скопировать» и пришлите.` : '<b>Сохранение урока ещё не поймано.</b> Поставьте предмет в одну клетку вручную и сохраните.'}</div>`; })() : ''}${S.kdCaptures ? (S.kdCaptures.length ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px 10px">${S.kdCaptures.map((c) => `<div class="diffl"><b>${esc(c.method)}</b> ${esc(c.path)} <span class="muted">→ ${c.status}</span><div class="hint" style="white-space:pre-wrap;word-break:break-all">${esc(String(c.body).slice(0, 300))}</div></div>`).join('')}</div>` : '<div class="hint">Пока ничего не поймано.</div>') : ''}
+        ${S.kdCaptures && S.kdCaptures.length ? (() => { const c = sortCaptures(S.kdCaptures); return `<div class="note ${c.fresh.length ? 'ok' : 'warn'}">${c.known.length ? `Поймано и уже известно: ${c.known.map((k) => k.name).join(', ')}.<br>` : ''}${c.fresh.length ? `<b>Есть новые запросы: ${c.fresh.length}.</b> Если запись не удалась, нажмите «Скопировать» и пришлите их.` : ''}</div>`; })() : ''}${S.kdCaptures ? (S.kdCaptures.length ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px 10px">${S.kdCaptures.map((c) => `<div class="diffl"><b>${esc(c.method)}</b> ${esc(c.path)} <span class="muted">→ ${c.status}</span><div class="hint" style="white-space:pre-wrap;word-break:break-all">${esc(String(c.body).slice(0, 300))}</div></div>`).join('')}</div>` : '<div class="hint">Пока ничего не поймано.</div>') : ''}
         ${plan ? `<div class="note ${plan.problems.length ? 'warn' : 'ok'}" style="margin-top:8px">Готово к записи: <b>${plan.ready}</b> из ${plan.total} уроков.${plan.problems.length ? '<br>' + plan.problems.slice(0, 8).map((p) => `• ${esc(p.msg)} — ${p.count}`).join('<br>') : ''}</div>` : ''}
       </div></div></div>`;
     }
@@ -1147,6 +1146,25 @@ function renderKdTab() {
   &group=&lt;id&gt; | &groupCode=WEB-7/26 | &kundolukGradeId=&lt;guid&gt;</code></div></div>`;
   html += '<p class="hint">Настройки, резервная копия, СКУД и журнал изменений — на вкладке <a href="#" data-act="tab" data-v="settings">⚙ Настройки</a>.</p>';
   return html;
+}
+
+// ---------- пробная запись одной группы в Kundoluk ----------
+function renderKdTry() {
+  const gs = S.dir.groups.filter((g) => g.kundolukId && !g.inactive && ((S.week && S.week.draft) || []).some((l) => l.groupId === g.id && l.kind !== 'practice')).sort((a, b) => a.code.localeCompare(b.code, 'ru', { numeric: true })), t = S.kdTry;
+  return `<p style="margin-top:0"><b>Сначала — одна группа на пробу.</b> Программа создаст в Kundoluk <b>новый</b> жүгүртмө группы, запишет туда уроки черновика и сверит, что записалось. Другие жүгүртмө и недели не меняются, ничего не публикуется.</p>
+    ${gs.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select class="inp" id="kd-try-g">${gs.map((g) => `<option value="${g.id}" ${t && t.groupId === g.id ? 'selected' : ''}>${esc(g.code)}</option>`).join('')}</select><button class="btn primary" data-act="kd-try" ${KD.alive() ? '' : 'disabled'}>Записать неделю ${esc(weekLabel(S.weekId))} на пробу</button></div>${KD.alive() ? '' : '<p class="hint">Сначала включите мост: откройте Kundoluk и нажмите закладку «⚡».</p>'}` : `<div class="note">В черновике ${esc(weekLabel(S.weekId))} нет уроков. Выберите неделю, где расписание составлено.</div>`}
+    ${t && t.old ? '<div class="note err"><b>Закладка «⚡ Мост расписания» старая.</b> Откройте «Подробнее / выйти», перетащите закладку на панель заново, нажмите её на сайте Kundoluk и повторите.</div>' : ''}
+    ${t && t.name ? `<div class="note ${t.errors.length ? 'warn' : 'ok'}"><b>${esc(t.code)}: записано ${t.ok} из ${t.total}.</b> Жүгүртмө «${esc(t.name)}».${t.errors.length ? '<br>' + Object.entries(t.errors.reduce((m, e) => { m[e.error] = (m[e.error] || 0) + 1; return m; }, {})).map(([e, n]) => `• ${esc(e)} — ${n}`).join('<br>') : ''}<br>Откройте его в Kundoluk и сравните с черновиком. Всё верно — выберите его там для недели и опубликуйте сами.</div>` : ''}`;
+}
+async function kdTry() {
+  const g = S.dir.groups.find((x) => x.id === $('#kd-try-g').value); if (!g) return;
+  S.kdTry = null; if (!(await act(() => KD.canWrite()))) { S.kdTry = { old: true, groupId: g.id }; render(); return; }
+  const plan = await act(() => api.kundolukPlan(S.weekId, 'draft')); if (!plan) return;
+  const items = plan.items.filter((i) => i.gradeId === g.kundolukId); if (!items.length) { toast('Уроки этой группы не связаны с нагрузкой Kundoluk', 'err'); return; }
+  const name = `Kundoluk+ ${fmtDM(S.weekId)}–${fmtDM(addDays(S.weekId, 5))}`;
+  if (!(await ask(`Создать в Kundoluk у группы ${g.code} новый жүгүртмө «${name}» и записать в него уроков: ${items.length}? Существующие жүгүртмө и недели не изменятся, публикации не будет.`, 'Записать на пробу'))) return;
+  const r = await act(() => busy(`Записываю ${g.code} в Kundoluk…`, () => writeGroup({ gradeId: g.kundolukId, name, items, bellId: bellFor(items, S.settings.kundolukBells || []), rooms: new Map(S.dir.rooms.filter((x) => x.kundolukId).map((x) => [x.name, x.kundolukId])) })));
+  if (r) { S.kdTry = { ...r, code: g.code, groupId: g.id }; toast(`${g.code}: записано ${r.ok} из ${r.total}`, r.errors.length ? 'err' : ''); } render();
 }
 
 // ---------- замены и явка ----------
@@ -1767,6 +1785,7 @@ function bindEvents() {
       case 'kd-open': KD.openSite(); break;
       case 'kd-sync': await runKdSync({ directory: true, load: true }); break;
       case 'kd-logout': await KD.logout(); closeModal(); toast('Вы вышли из Kundoluk, мост выключен'); break;
+      case 'kd-try': await kdTry(); break;
       case 'kd-captures': S.kdCaptures = await KD.captures(); render(); break;
       case 'kd-plan': { const r = await act(() => api.kundolukPlan(S.weekId, 'draft')); if (r) { S.kdPlan = r; render(); } break; }
       case 'kd-copy': { const c0 = sortCaptures(S.kdCaptures || []), txt = JSON.stringify(c0.fresh.length ? c0.fresh : S.kdCaptures || [], null, 1); try { await navigator.clipboard.writeText(txt); toast('Скопировано — пришлите это Claude'); } catch { download(new Blob([txt], { type: 'application/json' }), 'kundoluk-zaprosy.json'); } break; }
