@@ -55,6 +55,18 @@ export class HttpApi {
   requestAccept(id, o) { return this._r('POST', `/api/requests/${encodeURIComponent(id)}/accept`, o || {}); }
   requestDecline(id, note) { return this._r('POST', `/api/requests/${encodeURIComponent(id)}/decline`, { note }); }
   subsJournal(from, to) { return this._r('GET', `/api/subs?from=${from || ''}&to=${to || ''}`); }
+  // П/П по дате начала, долгое отсутствие, «как прошёл день», новый год
+  practiceStart(o) { return this._r('POST', '/api/graph/practice-start', o); }
+  awayList() { return this._r('GET', '/api/away'); }
+  awaySave(o) { return this._r('POST', '/api/away', o); }
+  awayPlan(id) { return this._r('GET', `/api/away/${id}/plan`); }
+  awayApply(id, o) { return this._r('POST', `/api/away/${id}/apply`, o); }
+  awayEnd(id, to) { return this._r('POST', `/api/away/${id}/end`, { to }); }
+  dayReport(d) { return this._r('GET', `/api/day?date=${d || ''}`); }
+  dayMark(d, o) { return this._r('POST', `/api/day/${d}`, o); }
+  roomsFromSheets(sheets) { return this._r('POST', '/api/rooms/from-sheets', { sheets }); }
+  yearPreview() { return this._r('GET', '/api/year'); }
+  yearStart(o) { return this._r('POST', '/api/year', o); }
   // вход руководства и ежедневные копии
   access() { return this._r('GET', '/api/access'); }
   accessManager(code) { return this._r('POST', '/api/access/manager', { code }); }

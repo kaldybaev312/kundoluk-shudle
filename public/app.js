@@ -208,7 +208,7 @@ const ar = () => AR || (AR = createArchiveUI({ S, api, $, $$, toast, act, busy, 
 let PL = null, ST = null, OF = null;
 const of = () => OF || (OF = createOfficeUI({ S, api, $, $$, toast, act, ask, busy, download, openModal, closeModal, render, plural, refreshDir, loadWeek }));
 const pl = () => PL || (PL = createPlanUI({ S, api, $, $$, toast, act, busy, download, openModal, closeModal, render, plural, refreshDir, loadWeek }));
-const st = () => ST || (ST = createSettingsUI({ S, api, $, $$, toast, act, render, refreshDir, renderSetup, renderPl3Card, renderAccess: () => of().renderAccess(), renderBackups: () => of().renderBackups(), onSaved: () => PL && PL.stale() }));
+const st = () => ST || (ST = createSettingsUI({ S, api, $, $$, toast, act, render, refreshDir, renderSetup, renderPl3Card, renderAccess: () => of().renderAccess(), renderBackups: () => of().renderBackups(), renderYear: () => of().renderYear(), onSaved: () => PL && PL.stale() }));
 async function refreshDir() { const b = await api.bootstrap(); S.boot = b; S.dir = b.dir; S.settings = b.settings; }
 
 function loginModal() {
@@ -334,7 +334,7 @@ function renderSchedule() {
     ${draft ? `${S.week.published ? `<label class="check"><input type="checkbox" data-act="show-changes" ${S.showChanges ? 'checked' : ''}> показать изменения</label>` : ''}
       <button class="btn" data-act="conflicts">Проверка ${cs.error ? `<span class="badge err">${cs.error}</span>` : ''}${cs.warn ? `<span class="badge warn">${cs.warn}</span>` : ''}${!cs.error && !cs.warn ? '<span class="badge ok">✓</span>' : ''}</button>
       <button class="btn" data-act="multi-open" title="Составить сразу все недели месяца или несколько недель вперёд">Составить на месяц…</button>
-      <button class="btn" data-act="more">Ещё…</button>` : `<button class="btn" data-act="copy-next">Скопировать на след. неделю</button>${api.publicUrl() ? `<a class="btn" href="${api.publicUrl()}" target="_blank">Публичная страница ↗</a>` : ''}`}
+      <button class="btn" data-act="more">Ещё…</button>` : `<button class="btn" data-act="day-open" title="Отметить, что прошло не по расписанию: от этого зависят прочитанные часы">✓ Как прошёл день</button><button class="btn" data-act="copy-next">Скопировать на след. неделю</button>${api.publicUrl() ? `<a class="btn" href="${api.publicUrl()}" target="_blank">Публичная страница ↗</a>` : ''}`}
     <button class="btn" data-act="excel-open" title="Неделя или сразу весь месяц — в формате лицея">⬇ Excel…</button>
   </div>`;
   const legend = (S.showChanges && draft) || (!draft && S.pubCompare && S.pub && S.pub.prevLessons) ? `<div class="legend" style="margin:-4px 0 10px"><span><i style="background:var(--ok)"></i>добавлено</span><span><i style="background:var(--warn)"></i>изменено</span><span><i style="background:var(--err)"></i>удалено</span></div>` : '';
@@ -624,7 +624,7 @@ function renderDrawer() {
     const areas = [...new Set(at.items.map((x) => x.area))];
     dr.innerHTML = `<div class="hd"><h3>Что требует внимания</h3><button class="btn ghost" data-act="conflicts">✕</button></div>
       <div class="filters"><button class="btn sm primary">Внимание <span class="badge">${at.items.length}</span></button><button class="btn sm" data-act="drawer-mode" data-v="conf">Конфликты уроков <span class="badge ${S.week.conflictSummary.error ? 'err' : ''}">${S.week.conflicts.length}</span></button></div>
-      <div class="bd">${at.items.length ? areas.map((a) => `<div class="att-area">${esc(a)}</div>` + at.items.filter((x) => x.area === a).map((x) => `<div class="citem"><span class="sev ${SEV[x.sev]}"></span><div style="flex:1">${esc(x.text)}</div>${x.action ? `<button class="btn sm" data-act="${x.action.act}" ${x.action.dir ? `data-dir="${x.action.dir}"` : ''} ${x.action.tab ? `data-v="${x.action.tab}"` : ''}>${{ 'goto-dir': 'Открыть', 'goto-load': 'К нагрузке', 'pl-goto': 'К плану', 'goto-set': 'Настроить', 'gen-open': 'Составить', 'rq-open': 'Ответить', 'goto-grp': 'Открыть', conflicts: 'Показать', tab: 'Открыть' }[x.action.act] || '→'}</button>` : ''}</div>`).join('')).join('') : '<div class="note ok">Всё в порядке 👍</div>'}</div>`;
+      <div class="bd">${at.items.length ? areas.map((a) => `<div class="att-area">${esc(a)}</div>` + at.items.filter((x) => x.area === a).map((x) => `<div class="citem"><span class="sev ${SEV[x.sev]}"></span><div style="flex:1">${esc(x.text)}</div>${x.action ? `<button class="btn sm" data-act="${x.action.act}" ${x.action.dir ? `data-dir="${x.action.dir}"` : ''} ${x.action.tab ? `data-v="${x.action.tab}"` : ''}>${{ 'goto-dir': 'Открыть', 'goto-load': 'К нагрузке', 'pl-goto': 'К плану', 'goto-set': 'Настроить', 'gen-open': 'Составить', 'rq-open': 'Ответить', 'day-open': 'Отметить', 'ar-errors': 'Исправить', 'goto-grp': 'Открыть', conflicts: 'Показать', tab: 'Открыть' }[x.action.act] || '→'}</button>` : ''}</div>`).join('')).join('') : '<div class="note ok">Всё в порядке 👍</div>'}</div>`;
     return;
   }
   const cs = S.week.conflicts;
@@ -1155,7 +1155,7 @@ function openAbsence(tid) {
   openModal(`<div class="hd"><h3>Отсутствует преподаватель — замены</h3></div><div class="bd">
     <div class="row2"><div class="field"><label>Преподаватель</label><select class="inp" id="abs-t"><option value="">—</option>${ts.map((t) => `<option value="${t.id}" ${t.id === tid ? 'selected' : ''}>${esc(t.short)}</option>`).join('')}</select></div>
     <div class="field"><label>Дни (${esc(weekLabel(S.weekId))})</label><div>${DAYS_SHORT.map((d, i) => `<label class="check" style="display:inline-flex;margin-right:6px"><input type="checkbox" name="abs-day" value="${i}">${d}</label>`).join('')}</div></div></div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="abs-find">Подобрать замены</button>${S.pl3 && S.pl3.configured ? '<button class="btn" data-act="abs-skud">🔎 Кто не пришёл сегодня (СКУД)</button>' : ''}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="abs-find">Подобрать замены</button><button class="btn" data-act="aw-open">🏥 Дольше недели — больничный, отпуск…</button>${S.pl3 && S.pl3.configured ? '<button class="btn" data-act="abs-skud">🔎 Кто не пришёл сегодня (СКУД)</button>' : ''}</div>
     <div id="abs-skud" style="margin-top:8px"></div>
     <p class="hint">Для каждого урока — свободные в это время преподаватели (по звонкам и явке), сначала те, кто ведёт этот предмет или эту группу и у кого рядом пара. Замены не пересекаются между собой.</p>
     <div id="abs-res"></div></div>
@@ -1625,6 +1625,8 @@ function bindEvents() {
       case 'export': { const r = await act(() => busy('Готовлю Excel…', () => api.exportXlsx(S.weekId, S.tab === 'published' ? 'published' : 'draft', S.pub ? S.pub.version : null))); if (r) download(r.blob, r.name); break; }
       case 'more': openModal(`<div class="hd"><h3>Черновик</h3></div><div class="bd" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start">
           <button class="btn" data-act="absence">⇄ Отсутствует преподаватель — подобрать замены</button>
+          <button class="btn" data-act="aw-open">🏥 Больничный или отпуск преподавателя — на срок</button>
+          <button class="btn" data-act="day-open">✓ Как прошёл день</button>
           <button class="btn" data-act="rq-open">✋ Заявки преподавателей</button>
           <button class="btn" data-act="subs-journal">📋 Журнал замен</button>
           <button class="btn" data-act="apply-graph">📅 Расставить П/П по графику (и убрать уроки из дней практики и каникул)</button>
@@ -1825,7 +1827,7 @@ function bindEvents() {
 
   let tm0;
   document.addEventListener('input', (e) => {
-    if (ar().onInput(e.target) || pl().onInput(e.target)) return;
+    if (ar().onInput(e.target) || pl().onInput(e.target) || of().onInput(e.target)) return;
     if (e.target.dataset.act === 'gr-q' || e.target.dataset.act === 't-q') { const k = e.target.dataset.act === 'gr-q' ? 'grQ' : 'tQ', a0 = e.target.dataset.act; clearTimeout(tm0); const pos = e.target.selectionStart; tm0 = setTimeout(() => { S[k] = e.target.value; render(); const x = $(`[data-act=${a0}]`); if (x) { x.focus(); x.setSelectionRange(pos, pos); } }, 250); }
     if (e.target.dataset.act === 'one-sel') { S.oneG = e.target.value; render(); return; }
     if (e.target.dataset.act === 'search') { clearTimeout(tm0); const pos = e.target.selectionStart; tm0 = setTimeout(() => { S.search = e.target.value; render(); const s = $('[data-act=search]'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }

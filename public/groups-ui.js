@@ -30,7 +30,12 @@ export function createGroupsUI(ctx, h) {
   // Практика Пн–Сб сплошь больше 12 недель, и часов в ней намного больше, чем П/П по нагрузке, — это, скорее всего, дуальное
   const looksDual = (g) => (g.practice || []).find((p) => p.kind !== 'dual' && (p.days || []).length === 6 && p.to >= addDays(p.from, 83) && rowsOf(g.id).length);
   function warnings(g) {
-    const out = [], d = dualOf(g), pr = practiceOf(g);
+    const out = [], d = dualOf(g), pr = practiceOf(g), r = g.ppAuto && g.ppAuto.res;
+    if (r && !d) { // конец считает программа: дни сходятся всегда, важно только, поместились ли они
+      if (r.late) out.push(`не помещается до конца года${r.latest ? ` — начните не позже ${dmy(r.latest)}` : ''}`);
+      if (r.left >= r.ph) out.push(`осталось ${Math.round(r.left / r.ph)} дн. — задайте начало второй части`);
+      return out;
+    }
     if (d) { if (d.short >= d.ph) out.push(`на предприятии не хватает ${Math.ceil(d.short / d.ph)} дн.`); } else if (looksDual(g)) out.push('похоже на дуальное обучение');
     else if (pr.any && pr.diff < 0) out.push(`не хватает ${-pr.diff} дн. П/П`); else if (pr.any && pr.diff > 0) out.push(`лишних ${pr.diff} дн. П/П`);
     return out;
@@ -48,9 +53,11 @@ export function createGroupsUI(ctx, h) {
   function renderGroups() {
     const p = P(), gs = list(), n = p.sel.size, all = groupsAll();
     const sus = all.filter((g) => !dualPeriods(g).length && looksDual(g));
+    const ends = all.filter((g) => !g.ppAuto && !dualPeriods(g).length && !looksDual(g) && practiceOf(g).any && practiceOf(g).diff !== 0 && (g.practice || []).some((x) => (x.days || []).length && x.source !== 'kundoluk'));
     const few = all.filter(fewBells), bells = [...new Set(few.map((g) => `«${g.bellName || 'без названия'}»`))];
     const allOn = gs.length > 0 && gs.every((g) => p.sel.has(g.id));
     return `${sus.length ? `<div class="note warn pgnote"><div><b>Похоже на дуальное обучение: ${sus.map((g) => esc(g.code)).join(', ')}.</b> Практика стоит сплошь ${dmy(looksDual(sus[0]).from)} – ${dmy(looksDual(sus[0]).to)}, хотя часов П/П намного меньше.</div><button class="btn primary" data-act="pl-open" data-v="dual" data-ids="${sus.map((g) => g.id).join(',')}">Сделать дуальными</button></div>` : ''}
+    ${ends.length ? `<div class="note warn pgnote"><div><b>Дни П/П не сходятся с нагрузкой: ${plural(ends.length, 'группа', 'группы', 'групп')}.</b> Начало можно оставить ваше, а конец программа посчитает по часам и будет сама сдвигать, если изменятся каникулы или нагрузка.</div><button class="btn primary" data-act="pl-ends">Посчитать концы…</button></div>` : ''}
     ${few.length ? `<div class="note warn pgnote"><div><b>${S.settings.maxPairsPerDay}-ю пару поставить некуда: ${plural(few.length, 'группа', 'группы', 'групп')}.</b> В звонках ${esc(bells.join(', '))} меньше пар, чем разрешено в день (${S.settings.maxPairsPerDay}). Добавьте недостающую пару в «Смены и звонки».</div><button class="btn" data-act="goto-grp" data-v="shifts">Смены и звонки</button></div>` : ''}
     <div class="pghelp"><b>Одна группа</b> — нажмите на её ячейку в таблице. <b>Несколько групп</b> — отметьте их слева и выберите, что задать.</div>
     <div class="toolbar pgfilter">${FILTER.map(([k, name, fn]) => `<button class="fchip ${(p.gf || '') === k ? 'on' : ''}" data-act="pl-gf" data-v="${k}">${name} <b>${all.filter(fn).length}</b></button>`).join('')}<input type="search" placeholder="Поиск группы" value="${esc(p.q || '')}" data-act="pl-q"><div class="spacer"></div><button class="btn sm" data-act="pl-undo" ${p.undo.length ? '' : 'disabled'}>↶ Отменить последнее</button></div>
@@ -73,6 +80,7 @@ export function createGroupsUI(ctx, h) {
     const po = !tr.any ? '<span class="muted">нет в нагрузке</span>' : d && d.active ? `<b>на предприятии</b><small>осталось ${Math.round(tr.left)} ч</small>`
       : `<b>${tr.need} дн.</b> осталось<small>${tp ? esc(trainingLabel(tp).replace(/^П\/О: /, '')) : 'любые дни, по часам'} · ${tr.dh} ч в день</small>`;
     const pp = `${dualChip(g)}${per.filter((x) => x.kind !== 'dual').map((x) => `<span class="pchip ${(x.days || []).length ? '' : 'off'}">${dmy(x.from)} – ${dmy(x.to)} · ${esc(periodLabel(x))}</span>`).join('') || (d ? '' : pr.any ? '<span class="st-under">П/П не задана</span>' : '<span class="muted">нет в нагрузке</span>')}
+      ${g.ppAuto && g.ppAuto.res && g.ppAuto.res.days ? `<small>начало ${dmy(g.ppAuto.from)} — ваше, конец считает программа: ${g.ppAuto.res.days} дн. × ${g.ppAuto.res.ph} ч</small>` : ''}
       <small class="${w.length ? 'st-under' : 'st-ok'}">${w.length ? '⚠ ' + esc(w.join('; ')) : ok ? '✓ часов хватает' : ''}${d ? ` · ${d.ph} ч в день` : pr.any ? ` · ${pr.dh} ч в день` : ''}</small>`;
     return `<tr class="${p.sel.has(g.id) ? 'sel' : ''}"><td><input type="checkbox" data-act="pl-sel" data-id="${g.id}" ${p.sel.has(g.id) ? 'checked' : ''} aria-label="Отметить ${esc(g.code)}"></td>
       <td><a href="#" data-act="card-g" data-id="${g.id}"><b>${esc(g.code)}</b></a><div class="hint">${COURSE_NAMES[groupCourse(g)]}</div></td>
@@ -91,7 +99,7 @@ export function createGroupsUI(ctx, h) {
       const main = ps.find((x) => x.days.length < 6) || ps[0];
       Object.assign(f, { from: ps.length ? ps[0].from : guess ? guess.from : S.weekId, to: ps.length ? ps.reduce((m, x) => (x.to > m ? x.to : m), '') : guess ? guess.to : end, ly: main ? ALL.filter((d) => !main.days.includes(d)) : [4], hours: main && main.hours ? main.hours : '', closed: true, endYear: true, subj: { ...(S.settings.dualSubjects || {}) }, has: ps.length > 0 });
     } else if (kind === 'pp') {
-      const cur = (g.practice || []).find((x) => x.kind !== 'dual' && (x.days || []).length && x.to >= S.weekId);
+      const cur = g.ppAuto ? { ...g.ppAuto, to: (g.ppAuto.res || {}).to || g.ppAuto.from } : (g.practice || []).find((x) => x.kind !== 'dual' && (x.days || []).length && x.to >= S.weekId);
       Object.assign(f, { mode: 'hours', from: cur ? cur.from : S.weekId, to: cur ? cur.to : addDays(S.weekId, 26), days: cur ? [...cur.days] : [0, 1, 2, 3, 4], rest: cur ? (cur.restOff ? 'off' : 'study') : 'off', hours: cur && cur.hours ? cur.hours : '', keep: 'replace', has: gs.some((x) => (x.practice || []).some((y) => y.kind !== 'dual' && (y.days || []).length)) });
     } else if (kind === 'po') {
       const t = (g.training || [])[0];
@@ -126,11 +134,11 @@ export function createGroupsUI(ctx, h) {
         + step('3. Что читают в лицее', `<p class="hint">Нажмите на предмет, чтобы перенести его. Деление общее для всех дуальных групп.</p>${renderDualSubjects(dualSubjectList(rows, { ...S.settings, dualSubjects: f.subj }))}`);
     },
     pp() {
-      return step('1. Когда', `<div class="seg pgmode">${[['hours', 'Посчитать по часам нагрузки'], ['date', 'Указать даты']].map(([k, t]) => `<button type="button" class="${f.mode === k ? 'on' : ''}" data-act="pl-fset" data-f="mode" data-v="${k}">${t}</button>`).join('')}</div>
-          <div class="row3">${field('Начать', date('from'))}${f.mode === 'date' ? field('Закончить', date('to')) : field('Закончить', '<div class="pgauto">когда выполнятся часы П/П</div>')}${field('Часов в день', numb('hours', defH(practiceHoursOf), 1, 12), 'пусто — по курсу')}</div>`)
+      return step('1. Когда', `<div class="seg pgmode">${[['hours', 'Только начало — конец посчитает программа'], ['date', 'Указать обе даты']].map(([k, t]) => `<button type="button" class="${f.mode === k ? 'on' : ''}" data-act="pl-fset" data-f="mode" data-v="${k}">${t}</button>`).join('')}</div>
+          <div class="row3">${field('Начать', date('from'))}${f.mode === 'date' ? field('Закончить', date('to')) : field('Закончить', '<div class="pgauto">сам: когда выполнятся часы П/П</div>')}${field('Часов в день', numb('hours', defH(practiceHoursOf), 1, 12), 'пусто — по курсу')}</div>`)
         + step('2. В какие дни практика', `${chips('days', f.days)} <span class="quick">${[['Пн–Чт', '0123', 'study'], ['Пн–Пт', '01234', 'off'], ['Пн–Сб', '012345', 'study']].map(([t, d, r]) => `<button type="button" class="btn sm" data-act="pl-fdays" data-v="${d}" data-r="${r}">${t}</button>`).join('')}</span>
           ${f.days.length < 6 ? `<div class="pgline">В остальные дни недели ${pick('rest', [['off', 'занятий нет'], ['study', 'группа учится в лицее']])}</div>` : ''}`)
-        + (f.has ? step('3. Прежние периоды П/П', pick('keep', [['replace', 'заменить новым'], ['add', 'оставить и добавить этот']])) : '');
+        + (f.has ? step('3. Прежние периоды П/П', pick('keep', f.mode === 'hours' ? [['replace', 'до нового начала — оставить, после — убрать'], ['add', 'оставить все']] : [['replace', 'заменить новым'], ['add', 'оставить и добавить этот']])) : '');
     },
     po: () => step('1. В какие дни можно ставить П/О', `${chips('days', f.days)} <span class="hint">${f.days.length ? '' : 'ничего не отмечено — в любые учебные дни'}</span>`)
       + step('2. Сколько дней в неделю', `<div class="row3">${field('Дней П/О в неделю', pick('n', [['', 'сколько нужно по часам'], ...[1, 2, 3, 4, 5, 6].map((x) => [x, x]), ['0', 'не ставить П/О']]))}${field('Часов в дне П/О', numb('hours', defH((g, s) => dayHoursOf({ ...g, dayHours: null }, s)), 1, 12), 'пусто — по курсу')}<div></div></div>`)
@@ -165,7 +173,7 @@ export function createGroupsUI(ctx, h) {
   function practicePatch(g) {
     const ph = +f.hours || practiceHoursOf({ ...g, practice: [] }, S.settings), y = yearOf(g), pr = practiceOf(g);
     const isPP = (q) => q.kind !== 'dual' && (q.days || []).length > 0 && q.source !== 'kundoluk';
-    let base = (g.practice || []).map((q) => ({ ...q }));
+    let base = (g.practice || []).map(({ auto, ...q }) => q);
     if (f.keep === 'replace') base = base.flatMap((q) => (!isPP(q) || q.to < f.from ? [q] : q.from < f.from ? [{ ...q, to: addDays(f.from, -1) }] : []));
     const probe = { ...g, practice: base };
     let need = Infinity;
@@ -190,7 +198,7 @@ export function createGroupsUI(ctx, h) {
     if (!days) return { err: 'в эти дни практику поставить нельзя: каникулы или нет занятий' };
     const ids = new Set(base.map((q) => q.id));
     const ps = trim(paintWeeks(probe, ws, 'custom', { days: f.days, restOff: f.days.length < 6 && f.rest === 'off', hours: +f.hours || null }), (q) => isPP(q) && !ids.has(q.id), f.from, f.mode === 'hours' ? to : f.to);
-    return { patch: { id: g.id, practice: ps }, first, to, days, hours: days * ph, ph, late: to > y.end };
+    return { patch: { id: g.id, practice: ps, ppAuto: null }, first, to, days, hours: days * ph, ph, late: to > y.end };
   }
   function build() {
     const gs = chosen(), bad = (t) => ({ err: t });
@@ -205,6 +213,7 @@ export function createGroupsUI(ctx, h) {
     }
     if (f.kind === 'pp') {
       if (!f.days.length) return bad('Отметьте хотя бы один день практики');
+      if (f.mode === 'hours') return { starts: gs.map((g) => ({ groupId: g.id, from: f.from, days: f.days, restOff: f.rest === 'off', hours: +f.hours || null, add: f.keep === 'add' })) };
       const calc = gs.map((g) => ({ g, ...practicePatch(g) }));
       return { items: calc.filter((x) => x.patch).map((x) => x.patch), calc };
     }
@@ -232,6 +241,10 @@ export function createGroupsUI(ctx, h) {
       form.err = b.err || null; form.calc = b.calc || null;
       if (b.err) { form.res = null; drawRes(); return; }
       try {
+        if (b.starts) { // конец считает сервер: у него архив и каникулы
+          const r = await api.practiceStart({ starts: b.starts }); if (my !== seq || form !== f) return;
+          form.calc = r.items.map((x) => ({ g: gById(x.groupId), ...x, patch: x.err ? null : { id: x.groupId, practice: x.practice } })); b.items = form.calc.filter((x) => x.patch).map((x) => x.patch);
+        }
         if (!form.base) form.base = await api.simulate(S.weekId, { only: form.ids });
         const r = b.items.length ? await api.simulate(S.weekId, { only: form.ids, groups: b.items, dualSubjects: b.dualSubjects }) : form.base;
         if (my !== seq || form !== f) return;
@@ -250,7 +263,8 @@ export function createGroupsUI(ctx, h) {
     const what = (g, x) => {
       const c = f.calc && f.calc.find((q) => q.g.id === g.id);
       if (c && c.err) return `<span class="st-over">${esc(c.err)}</span>`;
-      if (c) return `${dmy(c.first)} – ${dmy(c.to)}: ${c.days} дн. × ${c.ph} ч = <b>${c.hours} ч</b>${c.late ? ' <span class="st-over">— позже конца учебного года</span>' : ''}`;
+      if (c && !c.days) return '<span class="st-ok">часы П/П уже пройдены или стоят отдельно — добавлять нечего</span>';
+      if (c) return `${dmy(c.first)} – ${dmy(c.to)}: ${c.days} дн. × ${c.ph} ч = <b>${c.hours} ч</b>${endNote(c)}`;
       if (!x) return '<span class="muted">нет часов в нагрузке</span>';
       if (f.kind === 'dual' && x.dual) {
         const lyc = x.weeks.filter((w) => w.dual && w.room).length, pairs = x.weeks.reduce((n, w) => n + (w.dual ? w.pairs : 0), 0);
@@ -260,6 +274,17 @@ export function createGroupsUI(ctx, h) {
     };
     const gs = chosen(), rowsHtml = gs.map((g) => { const a = was.get(g.id), b = now.get(g.id); return `<tr><td><b>${esc(g.code)}</b></td><td class="nowrap">${a && b && a.status !== b.status ? `${badge(a)} → ` : ''}${badge(b)}${b && b.left ? `<div class="hint">останется ${Math.round(b.left)} ч</div>` : ''}</td><td>${what(g, b)}</td></tr>`; });
     box.innerHTML = `<table class="tlist"><thead><tr><th>Группа</th><th>К концу года</th><th>Подробнее</th></tr></thead><tbody>${rowsHtml.join('')}</tbody></table>`;
+  }
+
+  const endNote = (c) => `${c.late ? ` <span class="st-over">— позже конца учебного года${c.latest ? `, начните не позже ${dmy(c.latest)}` : ''}</span>` : ''}${c.stopped && c.left >= c.ph ? `<div class="hint st-under">По архиву группа вернулась к учёбе. Осталось ${c.left} ч — ${Math.round(c.left / c.ph)} дн.: задайте для них новое начало</div>` : c.left > 0 && c.left < c.ph ? `<div class="hint">до нормы не хватит ${c.left} ч — меньше полдня</div>` : ''}`;
+  // у всех групп сразу: начала оставить, концы посчитать
+  let ends = null;
+  async function openEnds() {
+    const r = await act(() => api.practiceStart({})); if (!r) return; ends = r.items.filter((x) => !x.err);
+    const span = (a, b) => (a ? `${dmy(a)} – ${dmy(b)}` : '—');
+    openModal(`<div class="hd"><h3>🧮 Конец П/П — по часам нагрузки</h3></div><div class="bd"><p style="margin-top:0">Начало остаётся вашим. Прошедшие недели берутся из архива, каникулы пропускаются. Если практика в каникулы шла, отметьте «П/П идёт» в «Настройки → Рабочая неделя» — концы пересчитаются.</p>
+      <table class="tlist"><thead><tr><th><input type="checkbox" data-act="pl-endall" checked></th><th>Группа</th><th>Сейчас</th><th>Станет</th><th>Дней</th></tr></thead><tbody>${ends.map((x, i) => { const same = x.was && x.was.from === x.first && x.was.to === x.to; return `<tr><td><input type="checkbox" data-end="${i}" checked></td><td><b>${esc(x.code)}</b></td><td class="nowrap">${x.was ? span(x.was.from, x.was.to) : '—'}</td><td>${same ? '<span class="muted">без изменений</span>' : `<b>${span(x.first, x.to)}</b>`}${endNote(x)}</td><td class="nowrap">${x.days} × ${x.ph} ч</td></tr>`; }).join('')}</tbody></table></div>
+      <div class="ft"><button class="btn" data-act="close">Отмена</button><button class="btn primary" data-act="pl-endgo">Применить</button></div>`, 'wide');
   }
 
   // ---------- события ----------
@@ -281,9 +306,15 @@ export function createGroupsUI(ctx, h) {
         if (alive()) { f.subj = { ...f.subj, [el.dataset.k]: el.dataset.to }; draw(); preview(); return true; }
         S.settings = await act(() => api.saveSettings({ dualSubjects: { ...(S.settings.dualSubjects || {}), [el.dataset.k]: el.dataset.to } })) || S.settings; S.setSaved = true; h.stale(); render(); return true;
       }
-      case 'pl-save': { const b = build(); if (b.err) { toast(b.err, 'err'); return true; } if (!b.items.length) { toast('Сохранять нечего — посмотрите причину ниже', 'err'); return true; } await save(b.items, DONE[f.kind], b.dualSubjects); return true; }
+      case 'pl-ends': await openEnds(); return true;
+      case 'pl-endgo': {
+        const ids = $$('[data-end]:checked').map((x) => ends[+x.dataset.end].groupId); if (!ids.length) { toast('Отметьте группы'); return true; }
+        const r = await act(() => api.practiceStart({ groupIds: ids, apply: true }), `Конец П/П посчитан: ${plural(ids.length, 'группа', 'группы', 'групп')}`); if (r) { P().undo.push(r.undo); closeModal(); await h.after(); render(); } return true;
+      }
+      case 'pl-save': { const b = build(); if (b.err) { toast(b.err, 'err'); return true; }
+        if (b.starts) { const r = await act(() => api.practiceStart({ starts: b.starts, apply: true }), `${DONE.pp}: ${plural(b.starts.length, 'группа', 'группы', 'групп')}`); if (r) { clearTimeout(timer); seq++; f = null; P().undo.push(r.undo); closeModal(); P().sel.clear(); await h.after(); render(); } return true; } if (!b.items.length) { toast('Сохранять нечего — посмотрите причину ниже', 'err'); return true; } await save(b.items, DONE[f.kind], b.dualSubjects); return true; }
       case 'pl-remove': {
-        const drop = { dual: (g) => ({ id: g.id, practice: (g.practice || []).filter((x) => x.kind !== 'dual') }), pp: (g) => ({ id: g.id, practice: (g.practice || []).filter((x) => x.kind === 'dual' || !(x.days || []).length || x.source === 'kundoluk') }), po: (g) => ({ id: g.id, training: [] }) }[f.kind];
+        const drop = { dual: (g) => ({ id: g.id, practice: (g.practice || []).filter((x) => x.kind !== 'dual') }), pp: (g) => ({ id: g.id, ppAuto: null, practice: (g.practice || []).filter((x) => x.kind === 'dual' || !(x.days || []).length || x.source === 'kundoluk') }), po: (g) => ({ id: g.id, training: [] }) }[f.kind];
         await save(chosen().map(drop), { dual: 'Дуальное обучение убрано', pp: 'П/П убрана', po: 'План П/О убран' }[f.kind]); return true;
       }
       default: return false;
@@ -291,6 +322,7 @@ export function createGroupsUI(ctx, h) {
   }
   function onChange(el) {
     const a = el.dataset.act, p = P();
+    if (a === 'pl-endall') { $$('[data-end]').forEach((x) => (x.checked = el.checked)); return true; }
     if (a === 'pl-selall') { for (const g of list()) if (el.checked) p.sel.add(g.id); else p.sel.delete(g.id); render(); return true; }
     if (a !== 'pl-f' || !f) return false;
     const k = el.dataset.f;

@@ -330,6 +330,19 @@ api.post('/requests/:id/accept', h(async (req) => {
   return r;
 }));
 api.post('/requests/:id/decline', h((req) => svc.requestDecline(req.params.id, (req.body || {}).note)));
+// долгое отсутствие, «как прошёл день», П/П по дате начала, новый учебный год
+const after = (weekIds) => svc.settings().then((s) => { if (pl3On() && s.pl3AutoSend !== false) for (const w of weekIds) pl3Send(w).catch(() => {}); });
+api.get('/away', h(() => svc.awayList()));
+api.post('/away', h((req) => svc.awaySave(req.body || {})));
+api.get('/away/:id/plan', h((req) => svc.awayPlan(req.params.id)));
+api.post('/away/:id/apply', h(async (req) => { const r = await svc.awayApply(req.params.id, req.body || {}); after(r.published); return r; }));
+api.post('/away/:id/end', h((req) => svc.awayEnd(req.params.id, (req.body || {}).to || null)));
+api.get('/day', h((req) => svc.dayReport(req.query.date)));
+api.post('/day/:date', h(async (req) => { const r = await svc.dayMark(req.params.date, req.body || {}); if (r.changed) after([localNow(Date.parse(req.params.date + 'T00:00:00Z')).weekId]); return r; }));
+api.post('/graph/practice-start', h((req) => svc.practiceStart(req.body || {})));
+api.post('/rooms/from-sheets', h((req) => svc.roomsFromSheets((req.body || {}).sheets || [])));
+api.get('/year', h(() => svc.yearPreview()));
+api.post('/year', h(async (req) => { if (!(await svc.yearPreview()).can) return svc.yearStart({}); await backups.make('year'); return svc.yearStart(req.body || {}); }));
 api.get('/subs', h((req) => svc.subsJournal({ from: req.query.from, to: req.query.to })));
 api.post('/weeks/:w/fill-rooms', h((req) => svc.fillRooms(req.params.w, req.body || {})));
 app.use('/api', api);

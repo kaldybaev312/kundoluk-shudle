@@ -1,6 +1,7 @@
 // Кабинет завуча: заявки преподавателей, журнал замен, вход и доступ, ежедневные копии, кабинеты групп, месяц и Excel.
 import { DAYS, addDays, fmtDM, weekLabel, localNow } from '../lib/util.js';
 import { shiftNo } from '../lib/calendar.js';
+import { createDailyUI } from './daily-ui.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const dmy = (d) => (d ? `${fmtDM(d)}.${d.slice(0, 4)}` : '');
@@ -14,6 +15,7 @@ export function createOfficeUI(ctx) {
   const local = () => api.mode === 'local';
   const copy = async (t, msg = 'Скопировано') => { try { await navigator.clipboard.writeText(t); toast(msg); } catch { toast('Не удалось скопировать — выделите ссылку и скопируйте вручную', 'err'); } };
 
+  const DU = createDailyUI(ctx);
   // ---------- заявки ----------
   let plan = null;
   async function openRequests() {
@@ -68,7 +70,7 @@ export function createOfficeUI(ctx) {
   }
 
   // ---------- ежедневные копии ----------
-  const KIND = { auto: 'за день', manual: 'по кнопке', before: 'перед восстановлением' };
+  const KIND = { auto: 'за день', manual: 'по кнопке', before: 'перед восстановлением', year: 'учебный год' };
   function renderBackups() {
     if (local()) return '';
     if (!S.backups) { api.backups().then((x) => { S.backups = x; render(); }).catch(() => { S.backups = []; }); return '<span class="spinner"></span>'; }
@@ -86,7 +88,7 @@ export function createOfficeUI(ctx) {
     const by = new Map(); for (const g of gs) if (g.homeRoom) { const k = g.homeRoom + '|' + shiftNo(g); by.set(k, [...(by.get(k) || []), g.code]); }
     const dup = [...by].filter(([, x]) => x.length > 1).map(([k, x]) => `${k.split('|')[0]} (${k.split('|')[1]} смена): ${x.join(', ')}`), miss = gs.filter((g) => !g.homeRoom).length;
     return `<datalist id="dl-rooms">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
-      <div class="card" id="rooms-groups"><div class="hd"><h3>Где занимаются группы</h3><div class="spacer"></div><button class="btn primary sm" data-act="rm-save">Сохранить</button></div><div class="bd">
+      <div class="card" id="rooms-groups"><div class="hd"><h3>Где занимаются группы</h3><div class="spacer"></div><label class="btn sm" title="Файлы расписания лицея: программа найдёт, в каком кабинете сидит каждая группа">⬆ Взять из расписания (Excel)<input type="file" id="rm-file" accept=".xlsx,.xls" multiple hidden></label> <button class="btn primary sm" data-act="rm-save">Сохранить</button></div><div class="bd">
         <p class="hint" style="margin-top:0">Группа сидит в своём кабинете, преподаватели приходят к ней. Новые занятия получают этот кабинет сами. ${miss ? `Без кабинета групп: <b>${miss}</b>.` : ''}</p>
         ${[...sec].map(([n, xs]) => `<h4 style="margin:10px 0 6px">${esc(n)}</h4><div class="rgrid">${xs.map((g) => `<label><span>${esc(g.code)}</span><input class="inp" list="dl-rooms" data-room="${g.id}" value="${esc(g.homeRoom || '')}" placeholder="—"></label>`).join('')}</div>`).join('')}
         ${dup.length ? `<div class="note warn">Один кабинет у нескольких групп в одну смену: ${dup.map(esc).join('; ')}. Программа поставит их, но проверка покажет накладку.</div>` : ''}
@@ -110,6 +112,7 @@ export function createOfficeUI(ctx) {
 
   async function onAct(a, el) {
     const id = el.dataset.id;
+    if (await DU.onAct(a, el)) return true;
     switch (a) {
       case 'rq-open': await openRequests(); return true;
       case 'rq-plan': await openPlan(id); return true;
@@ -148,6 +151,6 @@ export function createOfficeUI(ctx) {
       default: return false;
     }
   }
-  function onChange(el) { if (el.dataset.act === 'sj-date') { const f = $('#sj-from').value, t = $('#sj-to').value; if (f && t) openJournal(f, t); return true; } return false; }
-  return { onAct, onChange, renderAccess, renderBackups, renderRooms, monthSel, curMonth, mName };
+  function onChange(el) { if (DU.onChange(el)) return true; if (el.dataset.act === 'sj-date') { const f = $('#sj-from').value, t = $('#sj-to').value; if (f && t) openJournal(f, t); return true; } return false; }
+  return { onAct, onChange, onInput: (el) => DU.onInput(el), renderYear: () => DU.renderYear(), renderAccess, renderBackups, renderRooms, monthSel, curMonth, mName };
 }

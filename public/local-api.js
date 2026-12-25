@@ -62,6 +62,17 @@ export class LocalApi {
   requestAccept(id, o) { return this.svc.requestAccept(id, o); }
   requestDecline(id, note) { return this.svc.requestDecline(id, note); }
   subsJournal(from, to) { return this.svc.subsJournal({ from, to }); }
+  practiceStart(o) { return this.svc.practiceStart(o); }
+  awayList() { return this.svc.awayList(); }
+  awaySave(o) { return this.svc.awaySave(o); }
+  awayPlan(id) { return this.svc.awayPlan(id); }
+  awayApply(id, o) { return this.svc.awayApply(id, o); }
+  awayEnd(id, to) { return this.svc.awayEnd(id, to); }
+  dayReport(d) { return this.svc.dayReport(d); }
+  dayMark(d, o) { return this.svc.dayMark(d, o); }
+  roomsFromSheets(sheets) { return this.svc.roomsFromSheets(sheets); }
+  yearPreview() { return this.svc.yearPreview(); }
+  yearStart(o) { return this.svc.yearStart(o); }
   async access() { return { open: true, manager: null }; }
   accessManager() { throw new Error('В демо-версии входа по ролям нет'); }
   async backups() { return []; }

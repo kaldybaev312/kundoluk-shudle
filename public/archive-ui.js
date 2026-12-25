@@ -48,7 +48,7 @@ export function createArchiveUI(ctx) {
     const a = A();
     if (!a.list) { load().then(render); return '<div class="empty-state"><span class="spinner"></span></div>'; }
     const L = a.list, t = L.total;
-    const tabs = [['groups', 'По группам'], ['weeks', 'Недели'], ['week', a.weekId ? 'Неделя ' + weekLabel(a.weekId) : 'Неделя'], ['fix', `Ошибки и сопоставление${a.clashN != null ? ` <span class="badge warn">${a.clashN}</span>` : ''}`], ['suggest', 'Настройки из архива'], ['report', 'Отчёты преподавателей'], ['gmonth', 'Уроки групп по месяцам']];
+    const tabs = [['groups', 'По группам'], ['weeks', 'Недели'], ['week', a.weekId ? 'Неделя ' + weekLabel(a.weekId) : 'Неделя'], ['fix', `Ошибки и сопоставление${a.clashN != null ? ` <span class="badge warn">${a.clashN}</span>` : ''}`], ['suggest', 'Исправления и подсказки'], ['report', 'Отчёты преподавателей'], ['gmonth', 'Уроки групп по месяцам']];
     let h = `<div class="card ar-head"><div class="bd">
       <div class="ar-kpis"><div><b>${L.weeks.length}</b><span>недель</span></div><div><b>${t.lessons}</b><span>занятий у групп</span></div><div><b>${t.hours}</b><span>часов у групп</span></div><div title="Совместное занятие нескольких групп преподавателю засчитывается один раз"><b>${t.teacherHours}</b><span>часов у преподавателей</span></div>
       <div class="${t.noTeacher ? 'warn' : ''}"><b>${t.noTeacher}</b><span>без преподавателя</span></div><div class="${t.noRow ? 'warn' : ''}"><b>${t.noRow}</b><span>не связано с нагрузкой</span></div></div>
@@ -272,11 +272,11 @@ export function createArchiveUI(ctx) {
 
   function renderSuggest() {
     const s = A().sug;
-    const KIND = { avail: 'Явка', vacancy: 'Вакансия', practice: 'График П/П', info: 'Проверить' };
+    const KIND = { subject: 'Предмет', over: 'Лишние часы', graph: 'График года', avail: 'Явка', vacancy: 'Вакансия', practice: 'График П/П', info: 'Проверить' };
     if (!s.items.length) return '<div class="note ok">Архив не подсказывает новых настроек — всё уже учтено.</div>';
-    return `<div class="card"><div class="hd"><h3>Что можно настроить по архиву (${s.items.length})</h3><div class="spacer"></div><button class="btn sm" data-act="ar-sug-all">Отметить все</button><button class="btn sm primary" data-act="ar-sug-apply">Применить отмеченные</button></div><div class="bd">
-      <p class="hint" style="margin-top:0">Программа посмотрела ${plural(s.weeks, 'неделю', 'недели', 'недель')} архива: в какие дни преподаватели реально работают, кто вёл предметы-вакансии, когда у групп была П/П. Отметьте то, что верно, — остальное можно поправить вручную.</p>
-      ${s.items.map((x) => `<label class="sug ${x.kind}"><input type="checkbox" data-sug="${esc(x.id)}" ${x.kind === 'info' ? 'disabled' : ''}><span class="badge">${KIND[x.kind] || x.kind}</span> ${esc(x.text)}</label>`).join('')}</div></div>`;
+    return `<div class="card"><div class="hd"><h3>Ошибки архива и настройки по нему (${s.items.length})</h3><div class="spacer"></div><button class="btn sm" data-act="ar-sug-all">Отметить все</button><button class="btn sm primary" data-act="ar-sug-apply">Применить отмеченные</button></div><div class="bd">
+      <p class="hint" style="margin-top:0"><b>Ошибки уже отмечены</b> — достаточно нажать «Применить». Часы групп и преподавателей при этом не меняются, меняется только предмет занятия. Программа посмотрела ${plural(s.weeks, 'неделю', 'недели', 'недель')} архива: в какие дни преподаватели реально работают, кто вёл предметы-вакансии, когда у групп была П/П. Отметьте то, что верно, — остальное можно поправить вручную.</p>
+      ${s.items.map((x) => `<label class="sug ${x.kind}"><input type="checkbox" data-sug="${esc(x.id)}" ${x.kind === 'info' ? 'disabled' : x.lessonIds || x.paint ? 'checked' : ''}><span class="badge">${KIND[x.kind] || x.kind}</span> ${esc(x.text)}</label>`).join('')}</div></div>`;
   }
 
   // ---------- отчёт по группам: месяц × предмет — сколько каких уроков было ----------
@@ -389,6 +389,7 @@ export function createArchiveUI(ctx) {
   async function onAct(a, el) {
     const s = A(), v = el.dataset.v;
     switch (a) {
+      case 'ar-errors': S.tab = 'archive'; s.tab = 'suggest'; S.conflictsOpen = false; await load(true); render(); return true;
       case 'ar-tab': s.tab = v; await load(true); render(); return true;
       case 'ar-open': if (!v) return true; s.tab = 'week'; s.weekId = v; s.week = null; await load(); render(); return true;
       case 'ar-kd': openKd(); return true;

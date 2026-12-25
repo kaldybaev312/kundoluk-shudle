@@ -121,7 +121,7 @@ export function createPlanUI(ctx) {
     P().undo.push(old); await after(); return true;
   }
   const SIM = createSimUI(ctx, { P, rowsOf, after });
-  const GR = createGroupsUI(ctx, { P, groupsAll, rowsOf, yearOf, practiceOf, trainingOf, dualOf, saveGroups, stale });
+  const GR = createGroupsUI(ctx, { P, groupsAll, rowsOf, yearOf, practiceOf, trainingOf, dualOf, saveGroups, stale, after });
 
   async function onAct(a, el) {
     const p = P(), v = el.dataset.v;

@@ -43,7 +43,7 @@ export function createSettingsUI(ctx) {
         ${chk('topUpDays', 'Добирать неделю до полных дней', `Если пар выходит неудобное число (5 не делится на дни по ${s.minPairsPerDay}–${s.maxPairsPerDay}), одна-две пары берутся вперёд, следующая неделя станет легче`, true)}
         ${sel('dayShape', 'Как делить пары по дням', '', [['even', 'ровно — больше учебных дней, но короче'], ['dense', 'плотно — меньше учебных дней, но длиннее']])}
         ${num('maxSamePerDay', 'Одинаковых предметов в день, не больше', '', 1, 8, 'пар')}`)
-      + card('Преподаватели', num('defaultMaxPerDay', 'Пар в день у преподавателя, не больше', 'Своё число — в карточке преподавателя', 1, 10, 'пар'))
+      + card('Преподаватели', num('defaultMaxPerDay', 'Пар в день у преподавателя, не больше', 'Своё число — в карточке преподавателя', 1, 10, 'пар') + chk('teacherCompact', 'Не вызывать ради одной пары', 'Программа собирает занятия преподавателя в меньшее число дней, когда это не создаёт окон у групп', true))
       + card('Пара', `${num('hoursPerPair', 'Академических часов в паре', '', 1, 4, 'ч')}${num('lessonMinutes', 'Длительность пары', 'Нужна, только если у группы не заданы звонки', 20, 240, 'мин')}`)
       + `<p class="hint">Время пар берётся из звонков: Справочники → Группы → <a href="#" data-act="goto-grp" data-v="shifts">Смены и звонки</a>.</p>`;
   }
@@ -76,6 +76,7 @@ export function createSettingsUI(ctx) {
     return (ctx.renderBackups() ? card('Ежедневные копии', ctx.renderBackups()) : '') + card('Копия в файл', `<button class="btn" data-act="backup">⬇ Скачать копию</button> <label class="btn">⬆ Восстановить из файла<input type="file" accept=".json" id="restoreFile" hidden></label><p class="hint">Хранилище: ${S.boot.storage === 'mongo' ? 'MongoDB' : S.boot.storage === 'browser' ? 'этот браузер (демо)' : 'файлы на сервере'}. Перед большими изменениями скачайте копию.</p>`)
       + card(`Черновик ${esc(weekLabel(S.weekId))}`, `<button class="btn danger" data-act="clear-draft">Очистить (кроме 🔒)</button> ${S.week.published ? '<button class="btn" data-act="reset-pub">Вернуть к опубликованной</button>' : ''}`)
       + ctx.renderPl3Card()
+      + card('Новый учебный год', ctx.renderYear())
       + `<div style="height:14px"></div>` + card('Журнал изменений', S.journal ? (S.journal.length ? `<div class="journal">${S.journal.slice(0, 120).map((j) => `<div><span class="muted">${new Date(j.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span> ${j.weekId ? `<span class="badge">${esc(weekLabel(j.weekId))}</span> ` : ''}${esc(j.text)}</div>`).join('')}</div>` : '<p class="hint" style="margin:0">Пока пусто.</p>') : '<span class="spinner"></span>', '<button class="btn sm" data-act="journal-load">⟳ Обновить</button>');
   }
 
@@ -90,7 +91,7 @@ export function createSettingsUI(ctx) {
   // сохранить и перерисовать, не сбивая поле, в котором сейчас курсор
   async function save(patch) {
     const f = document.activeElement, id = f && (f.dataset.set ? `[data-set="${f.dataset.set}"]` : f.dataset.maxday ? `[data-maxday="${f.dataset.maxday}"]` : null);
-    try { S.settings = await api.saveSettings(patch); S.setSaved = true; S.stale = true; ctx.onSaved(); } catch (e) { S.setSaved = false; toast(e.message || String(e), 'err'); }
+    try { S.settings = await api.saveSettings(patch); if (S.dir.groups.some((g) => g.ppAuto)) await refreshDir(); S.setSaved = true; S.stale = true; ctx.onSaved(); } catch (e) { S.setSaved = false; toast(e.message || String(e), 'err'); }
     render();
     if (id && $(id)) $(id).focus();
   }
