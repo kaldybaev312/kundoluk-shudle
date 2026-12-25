@@ -481,27 +481,40 @@ test('замены по очереди; преподавателя не зову
 });
 
 // ---------- пробная запись в Kundoluk: только новый жүгүртмө, сверка, без публикации ----------
-function fakeKd({ refuse = null, lose = null } = {}) {
+function fakeKd({ refuse = null, lose = null, die = 0 } = {}) {
   const log = [], mains = [{ objectId: 'm-old', name: 'Старый' }, { objectId: 'm-2', name: 'Проба' }], cells = [];
   const call = async (p, body, method = 'POST') => {
     log.push([method, p.split('?')[0], body]);
     if (/gradeschedulepublishdata/.test(p)) return { jugurtmoList: { $values: [...mains] } };
     if (/getsubgroupsandstaff/.test(p)) return { jugurtmoLookUpStaff: /subjectId=S9/.test(p) ? [] : [{ objectId: 'T1', staffSubjectId: 'TS-1' }] };
-    if (/newjugurtmomain/.test(p)) { mains.push({ objectId: 'm-new', name: body.Name }); return true; }
-    if (/savejugurtmoitem/.test(p)) { if (body.lesson === refuse) return false; if (body.lesson !== lose) cells.push(body); return true; }
-    if (/getjugurtmoitemsbyjugurtmomainid/.test(p)) return Object.fromEntries(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => ['jugurtmos' + d, cells.filter((c) => c.weekday === i + 1)]));
+    if (/newjugurtmomain/.test(p)) { mains.push({ objectId: 'm-new' + (mains.length > 2 ? mains.length : ''), name: body.Name }); return true; }
+    if (/savejugurtmoitem/.test(p)) { if (die && cells.length >= die) { die = 0; throw Object.assign(new Error('Мост не подключён'), { bridge: true }); } if (body.lesson === refuse) return false; if (body.lesson !== lose) cells.push(body); return true; }
+    if (/getjugurtmoitemsbyjugurtmomainid/.test(p)) return Object.fromEntries(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => ['jugurtmos' + d, cells.filter((c) => c.weekday === i + 1 && c.jugurtmoMainId === decodeURIComponent(p.split('=')[1]))]));
     throw new Error('лишний запрос ' + p);
   };
   return { call, log, cells };
 }
 const KI = (pair, x = {}) => ({ lessonId: 'l' + pair, day: 0, pair, start: S1[pair - 1], end: E1[pair - 1], subjectId: 'S1', staffId: 'T1', staffSubjectId: 'TS-1', room: '101', gradeSubjectGroupId: null, bellId: 'своё', ...x });
 test('Kundoluk: пробная запись создаёт новый жүгүртмө, сверяет уроки, ничего не публикует', async () => {
-  const { writeGroup, bellFor, sortCaptures, pushReady } = await import('../public/kundoluk-push.js'); const kd = fakeKd(), go = (items, k = kd) => writeGroup({ gradeId: 'G', name: 'Проба', items, bellId: 'B', rooms: new Map([['101', 'R1']]) }, { call: k.call });
-  const r = await go([KI(1), KI(2), KI(3, { day: 5 })]); assert.deepEqual([r.name, r.id, r.ok, r.errors.length], ['Проба (2)', 'm-new', 3, 0]);
+  const { writeGroup, writeAll, bellFor, sortCaptures } = await import('../public/kundoluk-push.js'); const kd = fakeKd(), go = (items, k = kd) => writeGroup({ gradeId: 'G', name: 'Проба', items, bellId: 'B', rooms: new Map([['101', 'R1']]) }, { call: k.call });
+  kd.cells.push({ jugurtmoMainId: 'm-2', weekday: 3, bell: '08:00-09:20', subjectId: 'чужой', staffId: 'X' }); // «Проба» завуча с другими уроками
+  const r = await go([KI(1), KI(2), KI(3, { day: 5 })]); kd.cells.shift(); assert.deepEqual([r.name, r.id, r.ok, r.errors.length], ['Проба (2)', 'm-new', 3, 0]);
   assert.deepEqual(kd.cells.map((c) => [c.jugurtmoMainId, c.weekday, c.lesson, c.bell, c.staffSubjectId, c.roomId]), [['m-new', 1, 1, `${S1[0]}-${E1[0]}`, 'TS-1', 'R1'], ['m-new', 1, 2, `${S1[1]}-${E1[1]}`, 'TS-1', 'R1'], ['m-new', 6, 3, `${S1[2]}-${E1[2]}`, 'TS-1', 'R1']]);
   assert.ok(!kd.log.some(([, p]) => /publishuni|updateunischeduleweek|insertnewunischeduleweek|updatejugurtmomain|delete/i.test(p)), 'недели и чужие жүгүртмө не трогаем');
+  const saves = () => kd.log.filter(([, p]) => /savejugurtmoitem/.test(p)).length, n0 = saves(), again = await go([KI(1), KI(2), KI(3, { day: 5 })]); assert.deepEqual([again.skipped, again.name, saves()], [true, 'Проба (2)', n0], 'то же самое второй раз не пишем');
+  const upd = await go([KI(1), KI(2)]); assert.equal(upd.name, 'Проба (3)', 'расписание изменилось — новый жүгүртмө');
+  const cut = fakeKd({ die: 2 }), G2 = [{ groupId: 'a', code: 'А', gradeId: 'G', bellId: 'B', items: [KI(1), KI(2), KI(3)] }, { groupId: 'b', code: 'Б', gradeId: 'G', bellId: 'B', items: [KI(1)] }]; cut.cells.length = 0;
+  const w1 = await writeAll(G2.slice(0, 1).concat(G2[1]), { name: 'К', rooms: new Map(), call: cut.call }); assert.match(w1.broken, /Мост/); assert.equal(w1.items.length, 1, 'без связи дальше не идём');
+  const w2 = await writeAll(G2.slice(0, 1), { name: 'К', rooms: new Map(), call: cut.call }); assert.deepEqual([w2.items[0].name, w2.items[0].ok, w2.broken, cut.cells.length], ['К', 3, null, 3], 'дописал в тот же жүгүртмө, без повторов');
+  let left = 1; const st = await writeAll(G2.slice(0, 1), { name: 'Ж', rooms: new Map(), call: fakeKd().call, stop: () => left-- < 0 }); assert.equal(st.stopped, true);
   const bad = await go([KI(1), KI(2), KI(3, { subjectId: 'S9' })], fakeKd({ lose: 2 })); assert.equal(bad.ok, 1); assert.deepEqual(bad.errors.map((e) => e.lessonId).sort(), ['l2', 'l3']);
   const none = fakeKd(); await assert.rejects(go([KI(1, { subjectId: 'S9' })], none), /ничего не записано/); assert.ok(!none.log.some(([, p]) => /newjugurtmomain/.test(p)), 'пустой жүгүртмө не создаём');
   assert.equal(bellFor([KI(1)], [{ id: 'B2', hours: [{ bell: '13:00-14:20' }] }, { id: 'B1', hours: [{ bell: `${S1[0]}-${E1[0]}` }] }]), 'B1');
-  const c = sortCaptures([{ method: 'POST', path: '/api/unischedule/updatejugurtmomain' }, { method: 'POST', path: '/api/unischedule/updateunischeduleweek?x' }, { method: 'POST', path: '/api/unischedule/чтото' }]); assert.deepEqual([c.known.length, c.fresh.length], [2, 1]); assert.equal(pushReady(), false);
+  const c = sortCaptures([{ method: 'POST', path: '/api/unischedule/updatejugurtmomain' }, { method: 'POST', path: '/api/unischedule/updateunischeduleweek?x' }, { method: 'POST', path: '/api/unischedule/чтото' }]); assert.deepEqual([c.known.length, c.fresh.length], [2, 1]);
+});
+test('Kundoluk: отменённые не пишем, вместо заменяющего — постоянный преподаватель', async () => {
+  const s = await school(); await s.saveDirectory({ groups: [{ id: 'G1', kundolukId: 'kg1' }, { id: 'G2', kundolukId: 'kg2' }], teachers: [{ id: 'T1', kundolukId: 'kt1' }, { id: 'T2', kundolukId: 'kt2' }] });
+  await s.store.set('load', { rows: ['G1', 'G2'].flatMap((g) => ['T1', 'T2'].map((t) => ({ id: g + t, groupId: g, subject: 'Физика', subjectFull: 'Физика', kind: 'lesson', teacherIds: [t], hoursYear: 60, source: 'kundoluk', kd: { subjectId: 'S', staffSubjectId: 'ss' + t } }))) });
+  await s.cancelLesson(WD, 'a', 'нет света'); await s.setSubstitute(WD, 'b', 'T2'); const p = await s.kundolukPlan(WD, 'draft');
+  assert.deepEqual([p.ready, p.cancelled, p.replaced], [3, 1, 1]); assert.equal(p.items.find((i) => i.lessonId === 'b').staffId, 'kt1'); assert.ok(!p.items.some((i) => i.lessonId === 'a'));
 });

@@ -503,3 +503,4 @@ button.kpi { font: inherit; text-align: left; cursor: pointer; color: inherit; }
 .rqc { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; } .rqh { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .lrow { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; } .lrow code { background: #f5f6f8; border-radius: 6px; padding: 6px 9px; word-break: break-all; }
 .rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; } .rgrid label { display: grid; grid-template-columns: 1fr 84px; gap: 8px; align-items: center; margin: 0; } .rgrid span { font-weight: 500; }
+.kdlist { max-height: 260px; overflow: auto; } #main .kdlist .tlist th { top: 0; }
