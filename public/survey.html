@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Преподаватель · Расписание ПЛ №3</title>
-<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/people.css">
 <style>
   body { background: #f4f6f8; }
   .wrap { max-width: 760px; margin: 0 auto; padding: 16px 12px 80px; }
@@ -50,42 +50,88 @@
 </head>
 <body>
 <div class="wrap" id="app"><p class="muted">Загрузка…</p></div>
-<script>
+<script type="module">
+import { call, weekHtml, weekNav, requestHtml, RQ } from '/people-ui.js';
+import { localNow } from '/lib/util.js';
 const D = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 const token = location.pathname.split('/').pop() || new URLSearchParams(location.search).get('t');
 const BYADMIN = new URLSearchParams(location.search).get('by') === 'admin';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-let S = null, MODE = null, WK = null, SCH = null;
-const mondayOf = (d) => { const x = new Date(d); const k = (x.getDay() + 6) % 7; x.setDate(x.getDate() - k); return x.toISOString().slice(0, 10); };
-const addW = (iso, n) => { const x = new Date(iso + 'T00:00:00'); x.setDate(x.getDate() + 7 * n); return x.toISOString().slice(0, 10); };
-function tabs() { return `<div class="ttabs"><button class="${MODE === 'sch' ? 'on' : ''}" data-m="sch">Моё расписание</button><button class="${MODE === 'sv' ? 'on' : ''}" data-m="sv">Анкета${S.submittedAt ? ' ✓' : ''}</button></div>`; }
-function bindTabs() { $$('[data-m]').forEach((b) => (b.onclick = () => { MODE = b.dataset.m; MODE === 'sch' ? showSchedule() : render(); })); }
-async function showSchedule() {
-  WK = WK || mondayOf(new Date());
-  $('#app').innerHTML = tabs() + '<p class="muted">Загрузка…</p>'; bindTabs();
-  const r = await fetch(`/api/survey/${encodeURIComponent(token)}/schedule?week=${WK}`);
-  SCH = await r.json();
-  const ls = SCH.lessons || [];
-  let h = tabs() + `<div class="wk"><button class="btn" id="wp">‹</button><b>${esc(SCH.weekLabel || WK)}</b><button class="btn" id="wn">›</button></div>`;
-  if (!SCH.published) h += '<p class="muted">Расписание на эту неделю ещё не опубликовано.</p>';
-  else if (!ls.length) h += '<p class="muted">На этой неделе у вас нет занятий.</p>';
-  else for (let d = 0; d < 6; d++) {
-    const x = ls.filter((l) => l.day === d); if (!x.length) continue;
-    h += `<div class="dayh">${['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'][d]}, ${x[0].date ? x[0].date.slice(8, 10) + '.' + x[0].date.slice(5, 7) : ''}</div>` + x.map((l) => `<div class="ls ${l.cancelled ? 'cx' : ''}"><span class="tm">${esc(l.start || '')}${l.end ? '–' + esc(l.end) : ''}</span><div><b>${esc(l.group)}</b> · ${esc(l.subject)}${l.room ? ` <span class="muted">каб. ${esc(l.room)}</span>` : ''}${l.allDay ? ' <span class="muted">(весь день)</span>' : ''}${l.note ? `<div class="nt">${esc(l.note)}</div>` : ''}</div></div>`).join('');
-  }
-  h += `<p class="hint" style="margin-top:14px">Ссылка личная — не пересылайте её. Сохраните страницу в закладки: здесь всегда последняя опубликованная версия${SCH.version ? ` (сейчас v${SCH.version})` : ''}.</p>`;
-  $('#app').innerHTML = h; bindTabs();
-  $('#wp').onclick = () => { WK = addW(WK, -1); showSchedule(); };
-  $('#wn').onclick = () => { WK = addW(WK, 1); showSchedule(); };
+let S = null, MODE = null, WK = null, SCH = null, GR = null;
+let HOME = null; // страница преподавателя: группы мастера, заявки, причины
+const api = (path, o) => call('/api/survey/' + encodeURIComponent(token) + path, o);
+const fail = (e) => { const x = $('#body') || $('#app'); x.innerHTML = `<div class="note err">${esc(e.message)}</div>`; };
+function tabs() {
+  const n = HOME ? HOME.requests.filter((x) => x.status === 'new').length : 0;
+  const t = [['sch', 'Моё расписание'], ...(HOME && HOME.groups.length ? [['grp', HOME.groups.length > 1 ? 'Мои группы' : 'Моя группа']] : []), ['rq', 'Заявки' + (n ? ` (${n})` : '')], ['sv', 'Анкета' + (S.submittedAt ? ' ✓' : '')]];
+  return `<div class="ptabs">${t.map(([k, name]) => `<button class="${MODE === k ? 'on' : ''}" data-m="${k}">${name}</button>`).join('')}</div>`;
 }
+const go = (m) => { MODE = m; ({ sch: showSchedule, grp: showGroups, rq: showRequests, sv: async () => render() })[m]().catch(fail); };
+function bindTabs() { $$('[data-m]').forEach((b) => (b.onclick = () => go(b.dataset.m))); }
+const page = (html) => { $('#app').innerHTML = tabs() + `<div id="body">${html}</div>`; bindTabs(); };
+const bindWeeks = (fn) => $$('[data-wk]').forEach((b) => (b.onclick = () => { WK = b.dataset.wk; fn().catch(fail); }));
+async function showSchedule() {
+  WK = WK || localNow().weekId; page('<p class="muted">Загрузка…</p>');
+  SCH = await api('/schedule?week=' + WK);
+  const w = { weekId: SCH.weekId, today: HOME.today, lessons: SCH.lessons.map((l) => ({ ...l, state: l.cancelled ? 'cancelled' : 'planned', subgroup: 0, teachers: [] })) };
+  const extra = (l) => `${l.note ? `<div class="tag">${esc(l.note)}</div>` : ''}${l.request ? `<div class="tag ${l.request === 'accepted' ? 'ok' : l.request === 'declined' ? 'red' : ''}">заявка ${RQ[l.request][1]}</div>` : ''}${l.canReport ? `<br><button class="btn sm" data-ask="${esc(l.id)}" data-date="${l.date}">Не смогу провести</button>` : ''}`;
+  page(weekNav(SCH.weekLabel, WK, localNow().weekId) + '<div style="margin-bottom:12px"><button class="btn" id="askDay">✋ Меня не будет весь день…</button></div>'
+    + (!SCH.published ? '<div class="empty-state"><h2>Расписание на эту неделю ещё не опубликовано</h2></div>' : !w.lessons.length ? '<div class="empty-state"><h2>На этой неделе у вас нет занятий</h2></div>' : weekHtml(w, { who: 'group', extra, skipEmpty: true }))
+    + '<p class="hint" style="margin-top:14px">Ссылка личная — не пересылайте её. Сохраните страницу в закладки: здесь всегда последнее опубликованное расписание.</p>');
+  bindWeeks(showSchedule);
+  $('#askDay').onclick = () => askForm({ date: WK > HOME.today ? WK : HOME.today, whole: true });
+  $$('[data-ask]').forEach((b) => (b.onclick = () => askForm({ date: b.dataset.date, ids: [b.dataset.ask] })));
+}
+async function showGroups() {
+  WK = WK || localNow().weekId; GR = HOME.groups.some((g) => g.id === GR) ? GR : HOME.groups[0].id; page('<p class="muted">Загрузка…</p>');
+  const w = await api(`/group/${encodeURIComponent(GR)}?week=${WK}`);
+  page((HOME.groups.length > 1 ? `<select class="inp" id="gsel" style="width:100%;padding:10px;font-size:16px">${HOME.groups.map((g) => `<option value="${g.id}" ${g.id === GR ? 'selected' : ''}>${esc(g.code)}</option>`).join('')}</select>` : `<h2 style="font-size:17px;margin:0">Группа ${esc(w.group.code)}</h2>`) + weekNav(w.label, WK, localNow().weekId)
+    + (w.published ? weekHtml(w, { who: 'teacher' }) : '<div class="empty-state"><h2>Расписание на эту неделю ещё не опубликовано</h2></div>') + `<p class="hint" style="margin-top:14px">Ссылка для учеников этой группы: <a href="/view?group=${encodeURIComponent(GR)}">${esc(location.origin)}/view?group=${encodeURIComponent(GR)}</a></p>`);
+  bindWeeks(showGroups); if ($('#gsel')) $('#gsel').onchange = (e) => { GR = e.target.value; showGroups().catch(fail); };
+}
+async function showRequests() {
+  HOME = await api('/home');
+  page('<div style="margin-bottom:12px"><button class="btn primary" id="askDay">✋ Новая заявка</button></div>' + (HOME.requests.map((x) => requestHtml(x, { actions: x.status === 'new' ? `<button class="btn sm" data-wd="${x.id}">Отозвать</button>` : '' })).join('') || '<div class="empty-state"><h2>Заявок пока нет</h2><p>Если не сможете провести занятие, сообщите заранее — до его начала. Завуч подберёт замену и ответит здесь.</p></div>'));
+  $('#askDay').onclick = () => askForm({ date: HOME.today, whole: true });
+  $$('[data-wd]').forEach((b) => (b.onclick = async () => { b.disabled = true; try { await api(`/requests/${b.dataset.wd}/withdraw`, { method: 'POST', body: {} }); } catch (e) { alert(e.message); } showRequests().catch(fail); }));
+}
+// Заявка: дата → занятия этого дня → причина → кто может заменить
+async function askForm({ date, ids = [], whole = false }) {
+  let pick = new Set(ids), cand = [], v = { reason: '', comment: '', who: '' };
+  const dayLessons = async () => { const wk = localNow(Date.parse(date + 'T00:00:00Z')).weekId, r = await api('/schedule?week=' + wk); return { pub: r.published, ls: r.lessons.filter((l) => l.date === date && l.canReport) }; };
+  const loadCand = async () => { cand = pick.size ? await api(`/candidates?date=${date}&ids=${[...pick].map(encodeURIComponent).join(',')}`) : []; };
+  let day = await dayLessons(); if (whole) pick = new Set(day.ls.map((l) => l.id)); await loadCand();
+  const draw = (err = '') => {
+    page(`<div class="pform"><h2>✋ Не смогу провести занятие</h2>
+      <div class="field"><label>Дата</label><input type="date" class="inp" id="fd" value="${date}" min="${HOME.today}"></div>
+      <div class="field"><label>Какие занятия</label>${day.ls.length ? day.ls.map((l) => `<label class="opt"><input type="checkbox" name="fl" value="${esc(l.id)}" ${pick.has(l.id) ? 'checked' : ''}> <span><b>${esc(l.allDay ? 'весь день' : l.start)}</b> ${esc(l.group)} — ${esc(l.subject)}</span></label>`).join('') : `<p class="muted" style="margin:4px 0">${day.pub ? 'В этот день нет занятий, которые можно заявить: они уже начались или их нет.' : 'Расписание на этот день ещё не опубликовано. Заявка будет на весь день: программа не поставит вам занятия.'}</p>`}</div>
+      <div class="field"><label>Причина</label><select class="inp" id="fr"><option value="">Выберите…</option>${HOME.reasons.map((r) => `<option ${v.reason === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
+      ${cand.length ? `<div class="field"><label>Кто может заменить (необязательно)</label><select class="inp" id="fw"><option value="">пусть решит завуч</option>${cand.map((c) => `<option value="${c.teacherId}" ${v.who === c.teacherId ? 'selected' : ''}>${esc(c.short)}${c.why ? ' — ' + esc(c.why) : ''}</option>`).join('')}</select><span class="hint">Показаны те, кто свободен в это время. Договоритесь с коллегой заранее.</span></div>` : ''}
+      <div class="field"><label>Комментарий (необязательно)</label><input class="inp" id="fc" maxlength="300" value="${esc(v.comment)}"></div>
+      ${err ? `<div class="note err">${esc(err)}</div>` : ''}<div style="display:flex;gap:8px"><button class="btn primary" id="fs" ${day.pub && !day.ls.length ? 'disabled' : ''}>Отправить завучу</button><button class="btn" id="fx">Отмена</button></div>
+      <p class="hint">Заявка не меняет расписание сама: завуч подберёт замену и ответит во вкладке «Заявки».</p></div>`);
+    const keep = () => { v = { reason: $('#fr').value, comment: $('#fc').value, who: $('#fw') ? $('#fw').value : '' }; };
+    $('#fd').onchange = async (e) => { keep(); if (!e.target.value) return; date = e.target.value; try { day = await dayLessons(); pick = new Set(day.ls.map((l) => l.id)); await loadCand(); draw(); } catch (x) { draw(x.message); } };
+    $$('[name=fl]').forEach((c) => (c.onchange = async () => { keep(); if (c.checked) pick.add(c.value); else pick.delete(c.value); try { await loadCand(); draw(); } catch (x) { draw(x.message); } }));
+    $('#fx').onclick = () => go('sch');
+    $('#fs').onclick = async () => {
+      keep(); if (!v.reason) return draw('Выберите причину'); if (day.ls.length && !pick.size) return draw('Отметьте хотя бы одно занятие');
+      $('#fs').disabled = true;
+      try { const all = day.ls.length && pick.size === day.ls.length; await api('/requests', { method: 'POST', body: { date, lessonIds: all ? [] : [...pick], reason: v.reason, comment: v.comment, proposeTeacherId: v.who || null } }); await showRequestsDone(); } catch (e) { draw(e.message); }
+    };
+  };
+  draw();
+}
+async function showRequestsDone() { MODE = 'rq'; await showRequests(); $('#body').insertAdjacentHTML('afterbegin', '<div class="note ok" style="margin-bottom:12px">Заявка отправлена. Ответ завуча появится здесь.</div>'); }
 
 async function load() {
   const r = await fetch('/api/survey/' + encodeURIComponent(token));
   const j = await r.json();
   if (!r.ok) { $('#app').innerHTML = `<div class="done"><h1>Ссылка не работает</h1><p>${esc(j.error)}</p></div>`; return; }
-  S = j; MODE = S.submittedAt && !BYADMIN ? 'sch' : 'sv';
-  MODE === 'sch' ? showSchedule() : render();
+  S = j; HOME = await api('/home');
+  if (!BYADMIN) { try { localStorage.setItem('ks-teacher-link', '/s/' + token); } catch { /* */ } }
+  go(BYADMIN || (!S.submittedAt && new URLSearchParams(location.search).has('first')) ? 'sv' : 'sch');
 }
 
 function render() {
@@ -152,11 +198,11 @@ async function send() {
   const body = { avail, maxPerDay: v('maxPerDay') || null, rows, poDays, missing, vacancies: $$('[name=vac]:checked').map((x) => x.value), room: v('room'), canSubjects: $$('[name=can]:checked').map((x) => x.value), comment: v('comment') };
   $('#send').disabled = true; $('#st').textContent = 'Отправляю…';
   try {
-    const r = await fetch((BYADMIN ? '/api/survey-admin/edit/' : '/api/survey/') + encodeURIComponent(token), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch((BYADMIN ? '/api/survey-admin/edit/' : '/api/survey/') + encodeURIComponent(token), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', ...(BYADMIN ? { 'x-auth': localStorage.getItem('ks-token') || '' } : {}) }, body: JSON.stringify(body) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Ошибка');
     $('#app').innerHTML = `<div class="done"><h1>Спасибо!</h1><p>Ответы сохранены и уже учитываются в расписании.${j.review ? `<br>Исправления нагрузки (${j.review}) переданы завучу на проверку.` : ''}</p><p class="muted">Если что-то изменится — откройте эту же ссылку и отправьте снова.</p></div>`;
-    S.submittedAt = new Date().toISOString(); const bb = document.createElement('button'); bb.className = 'btn primary'; bb.textContent = 'Моё расписание →'; bb.onclick = () => { MODE = 'sch'; showSchedule(); }; ($('.done') || $('#app')).appendChild(bb);
+    S.submittedAt = new Date().toISOString(); const bb = document.createElement('button'); bb.className = 'btn primary'; bb.textContent = 'Моё расписание →'; bb.onclick = () => go('sch'); ($('.done') || $('#app')).appendChild(bb);
   } catch (e) { $('#st').textContent = e.message; $('#send').disabled = false; }
 }
 // ---------- общая ссылка: найти себя по ФИО ----------
@@ -193,7 +239,7 @@ async function claim(id, b) {
   try { localStorage.setItem('ks-teacher-link', '/s/' + j.token); } catch { /* */ }
   location.replace('/s/' + j.token + '?first=1');
 }
-if (COMMON) commonScreen(); else load();
+if (COMMON) commonScreen(); else load().catch(fail);
 </script>
 </body>
 </html>

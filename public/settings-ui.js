@@ -4,7 +4,7 @@ import { COURSE_NAMES, SCOPES, workDaysOf, inScope, dualPeriods } from '../lib/c
 import { dualSubjectList, renderDualSubjects } from './dual-ui.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const SECT = [['start', '🚀 С чего начать'], ['week', '📅 Рабочая неделя'], ['pairs', '⏱ Пары и окна'], ['prac', '🛠 П/О, П/П, дуальное'], ['hours', '📈 Часы и план года'], ['rooms', '🚪 Кабинеты и предметы'], ['auto', '⚡ Автопилот'], ['print', '🖨 Печать Excel'], ['data', '💾 Данные и журнал']];
+const SECT = [['start', '🚀 С чего начать'], ['week', '📅 Рабочая неделя'], ['pairs', '⏱ Пары и окна'], ['prac', '🛠 П/О, П/П, дуальное'], ['hours', '📈 Часы и план года'], ['rooms', '🚪 Кабинеты и предметы'], ['access', '👥 Вход и доступ'], ['auto', '⚡ Автопилот'], ['print', '🖨 Печать Excel'], ['data', '💾 Данные и журнал']];
 // Праздники с постоянной датой — только подсказка: завуч проверяет по приказу и добавляет сам
 const FIXED = [['01-01', 'Новый год'], ['01-07', 'Рождество'], ['02-23', 'День защитника Отечества'], ['03-08', 'Международный женский день'], ['03-21', 'Нооруз'], ['04-07', 'День народной Апрельской революции'], ['05-01', 'Праздник труда'], ['05-05', 'День Конституции'], ['05-09', 'День Победы'], ['11-07', 'Дни истории и памяти предков'], ['11-08', 'Дни истории и памяти предков']];
 
@@ -73,7 +73,7 @@ export function createSettingsUI(ctx) {
   }
   const sectPrint = () => card('Шапка и подпись в Excel', `${txt('schoolName', 'Название')}${txt('approve', 'Гриф «Утверждаю»')}${txt('director', 'Строка директора')}${txt('signature', 'Подпись внизу листа')}`);
   function sectData() {
-    return card('Резервная копия', `<button class="btn" data-act="backup">⬇ Скачать копию</button> <label class="btn">⬆ Восстановить из файла<input type="file" accept=".json" id="restoreFile" hidden></label><p class="hint">Хранилище: ${S.boot.storage === 'mongo' ? 'MongoDB' : S.boot.storage === 'browser' ? 'этот браузер (демо)' : 'файлы на сервере'}. Перед большими изменениями скачайте копию.</p>`)
+    return (ctx.renderBackups() ? card('Ежедневные копии', ctx.renderBackups()) : '') + card('Копия в файл', `<button class="btn" data-act="backup">⬇ Скачать копию</button> <label class="btn">⬆ Восстановить из файла<input type="file" accept=".json" id="restoreFile" hidden></label><p class="hint">Хранилище: ${S.boot.storage === 'mongo' ? 'MongoDB' : S.boot.storage === 'browser' ? 'этот браузер (демо)' : 'файлы на сервере'}. Перед большими изменениями скачайте копию.</p>`)
       + card(`Черновик ${esc(weekLabel(S.weekId))}`, `<button class="btn danger" data-act="clear-draft">Очистить (кроме 🔒)</button> ${S.week.published ? '<button class="btn" data-act="reset-pub">Вернуть к опубликованной</button>' : ''}`)
       + ctx.renderPl3Card()
       + `<div style="height:14px"></div>` + card('Журнал изменений', S.journal ? (S.journal.length ? `<div class="journal">${S.journal.slice(0, 120).map((j) => `<div><span class="muted">${new Date(j.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span> ${j.weekId ? `<span class="badge">${esc(weekLabel(j.weekId))}</span> ` : ''}${esc(j.text)}</div>`).join('')}</div>` : '<p class="hint" style="margin:0">Пока пусто.</p>') : '<span class="spinner"></span>', '<button class="btn sm" data-act="journal-load">⟳ Обновить</button>');
@@ -83,7 +83,7 @@ export function createSettingsUI(ctx) {
     const k = S.setTab || (S.setTab = 'week');
     if (k === 'start' && !S.setup) api.setup(S.weekId).then((x) => { S.setup = x; if (S.tab === 'settings') render(); }).catch(() => {});
     if (k === 'data' && !S.journal) api.journal().then((x) => { S.journal = x; if (S.tab === 'settings') render(); }).catch(() => { S.journal = []; });
-    const body = { start: () => ctx.renderSetup(), week: sectWeek, pairs: sectPairs, prac: sectPrac, hours: sectHours, rooms: sectRooms, auto: sectAuto, print: sectPrint, data: sectData }[k];
+    const body = { start: () => ctx.renderSetup(), week: sectWeek, pairs: sectPairs, prac: sectPrac, hours: sectHours, rooms: sectRooms, access: () => ctx.renderAccess(), auto: sectAuto, print: sectPrint, data: sectData }[k];
     return `<div class="setwrap"><nav class="setnav">${SECT.map(([v, n]) => `<button class="${k === v ? 'on' : ''}" data-act="st-tab" data-v="${v}">${n}</button>`).join('')}<div class="hint" id="set-state">${S.setSaved ? '✓ Сохранено' : 'Изменения сохраняются сразу'}</div></nav><div class="setbody">${body()}</div></div>`;
   }
 
@@ -100,7 +100,7 @@ export function createSettingsUI(ctx) {
     const s = S.settings, v = el.dataset.v, i = +el.dataset.i;
     const nid = () => 'D' + Date.now().toString(36);
     switch (a) {
-      case 'st-tab': S.setTab = v; S.setSaved = false; if (v === 'start') S.setup = null; if (v === 'data') S.journal = null; render(); return true;
+      case 'st-tab': S.setTab = v; S.setSaved = false; if (v === 'start') S.setup = null; if (v === 'data') { S.journal = null; S.backups = null; } if (v === 'access') S.access = null; render(); return true;
       case 'st-wdclear': { const by = { ...(s.workDaysByCourse || {}) }; delete by[el.dataset.k]; await save({ workDaysByCourse: by }); return true; }
       case 'st-holadd': await save({ holidays: [...(s.holidays || []), { from: S.weekId, to: addDays(S.weekId, 5), name: '' }] }); return true;
       case 'st-holfix': await save({ holidays: [...(s.holidays || []), { from: el.dataset.d, to: el.dataset.d, name: el.dataset.n }] }); return true;

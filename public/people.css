@@ -1,0 +1,22 @@
+/* Страницы преподавателя, мастера, руководства и ученика */
+body { background: #f4f5f7; }
+.pwrap { max-width: 1180px; margin: 0 auto; padding: 14px 14px 80px; }
+.pwrap.narrow { max-width: 760px; }
+.ptop { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; } .ptop h1 { font-size: 19px; margin: 0; } .ptop .spacer { flex: 1; }
+.ptabs { display: flex; gap: 6px; margin: 4px 0 14px; overflow-x: auto; } .ptabs button { flex: 1 0 auto; padding: 10px 14px; border: 1px solid var(--line2); background: #fff; border-radius: 10px; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.ptabs button.on { background: var(--acc); color: #fff; border-color: var(--acc); }
+.pnav { display: flex; align-items: center; gap: 8px; margin: 10px 0 12px; } .pnav b { flex: 1; text-align: center; font-size: 15px; } .pnav .btn { min-width: 42px; min-height: 38px; justify-content: center; }
+.pweek { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; align-items: start; } .narrow .pweek { grid-template-columns: 1fr; }
+.pday { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; } .pday h3 { margin: 0 0 8px; font-size: 15px; display: flex; justify-content: space-between; gap: 8px; } .pday h3 span { color: var(--ink3); font-weight: 500; font-size: 13px; }
+.pday.today { border-color: var(--acc); box-shadow: 0 0 0 2px var(--acc2); } .pday.today h3 span { color: var(--acc); } .pday.past { opacity: .72; }
+.ps { display: grid; grid-template-columns: 52px 1fr; gap: 10px; padding: 8px 0 8px 10px; border-left: 3px solid hsl(var(--h) 55% 50%); margin-bottom: 7px; } .ps .tm { font-weight: 600; font-variant-numeric: tabular-nums; } .ps .tm small { display: block; font-weight: 400; color: var(--ink3); }
+.ps .m, .rq .m { color: var(--ink2); font-size: 13px; margin-top: 2px; } .ps.off b, .ps.off .m { text-decoration: line-through; color: var(--ink3); }
+.tag { display: inline-block; margin-top: 4px; font-size: 12px; font-weight: 600; background: var(--warn-bg); color: #7a4a00; border-radius: 5px; padding: 1px 7px; } .tag.red { background: var(--err-bg); color: var(--err); } .tag.ok { background: var(--ok-bg); color: var(--ok); }
+.ps .btn { margin-top: 6px; }
+.rq { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; margin-bottom: 9px; } .rqh { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .rq .btn { margin-top: 8px; }
+.pform { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px; } .pform h2 { margin: 0 0 10px; font-size: 17px; } .pform label.opt { display: flex; gap: 8px; align-items: flex-start; padding: 7px 0; } .pform .field { margin: 12px 0; } .pform .inp { width: 100%; font-size: 15px; padding: 9px; } .pform .btn.primary { padding: 11px 18px; }
+.big3 { display: grid; gap: 12px; margin-top: 18px; } .big3 a { display: flex; gap: 14px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px; text-decoration: none; color: inherit; } .big3 a:hover { border-color: var(--acc); } .big3 .ic { font-size: 30px; } .big3 b { display: block; font-size: 17px; } .big3 span { color: var(--ink2); }
+.pgrid { overflow-x: auto; background: #fff; border: 1px solid var(--line); border-radius: 12px; } .pgrid table { border-collapse: collapse; width: 100%; } .pgrid th, .pgrid td { border-bottom: 1px solid var(--line); padding: 7px 9px; text-align: left; vertical-align: top; min-width: 150px; } .pgrid th { background: #fafbfc; font-weight: 600; } .pgrid th:first-child, .pgrid td:first-child { min-width: 104px; position: sticky; left: 0; background: #fff; } .pgrid td small { display: block; color: var(--ink2); }
+.pgrid td.sw { background: #fff8ea; } .pgrid td.off { background: #fdf0ee; } .pgrid td.off b { text-decoration: line-through; } .pgrid td.wh { color: var(--ink2); }
+.kpi4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px; } .kpi4 .kpi { background: #fff; } .kpi4 b { font-size: 21px; }
+@media (max-width: 760px) { .kpi4 { grid-template-columns: 1fr 1fr; } .pweek { grid-template-columns: 1fr; } }

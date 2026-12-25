@@ -49,6 +49,21 @@ export class HttpApi {
     const m = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') || '');
     return { blob: await res.blob(), name: m ? decodeURIComponent(m[1]) : `Выполнение_плана_${w}.docx` };
   }
+  // заявки на замену, журнал замен
+  requestList(status) { return this._r('GET', `/api/requests${status ? '?status=' + status : ''}`); }
+  requestPlan(id) { return this._r('GET', `/api/requests/${encodeURIComponent(id)}/plan`); }
+  requestAccept(id, o) { return this._r('POST', `/api/requests/${encodeURIComponent(id)}/accept`, o || {}); }
+  requestDecline(id, note) { return this._r('POST', `/api/requests/${encodeURIComponent(id)}/decline`, { note }); }
+  subsJournal(from, to) { return this._r('GET', `/api/subs?from=${from || ''}&to=${to || ''}`); }
+  // вход руководства и ежедневные копии
+  access() { return this._r('GET', '/api/access'); }
+  accessManager(code) { return this._r('POST', '/api/access/manager', { code }); }
+  backups() { return this._r('GET', '/api/backups'); }
+  backupMake() { return this._r('POST', '/api/backups', {}); }
+  backupGet(id) { return this._r('GET', `/api/backups/${encodeURIComponent(id)}`); }
+  backupRestore(id) { return this._r('POST', `/api/backups/${encodeURIComponent(id)}/restore`, {}); }
+  fillRooms(w, o) { return this._r('POST', `/api/weeks/${w}/fill-rooms`, o || {}); }
+  async exportMonth(m, which) { const res = await this._r('GET', `/api/months/${m}/export.xlsx?which=${which || 'auto'}`, null, true); return { blob: await res.blob(), name: `Расписание_${m}.xlsx` }; }
   simulate(w, what) { return this._r('POST', `/api/weeks/${w}/simulate`, what || {}); }
   forecast(w, g) { return this._r('GET', `/api/weeks/${w}/forecast/${g}`); }
   substitutes(w, id) { return this._r('GET', `/api/weeks/${w}/lessons/${id}/substitutes`); }

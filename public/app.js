@@ -1,5 +1,5 @@
 // Kundoluk+ · Расписание — интерфейс
-import { DAYS, DAYS_SHORT, weekLabel, addDays, fmtDM, hueOf, toMin, isoDate, mondayOf, parseIso, overlaps, addMin } from '../lib/util.js';
+import { DAYS, DAYS_SHORT, weekLabel, addDays, fmtDM, hueOf, toMin, isoDate, mondayOf, parseIso, overlaps, addMin, localNow } from '../lib/util.js';
 import { diffMarks, diffLessons } from '../lib/diff.js';
 import { subjectList, teacherSimilar } from '../lib/names.js';
 import { groupSpan, slotEnd } from '../lib/bells.js';
@@ -8,10 +8,11 @@ import { matchGroupRule } from '../lib/rules.js';
 import { groupInfo } from '../lib/groupinfo.js';
 import { weekPlan, groupCourse, dayHoursOf, practiceHoursOf, isAway, COURSE_NAMES, periodLabel, dayLimits, workDaysOf, workDaysSrc, trainingLabel } from '../lib/calendar.js';
 import { KD, syncFromKundoluk } from './kundoluk.js';
-import { pushReady, pushSchedule } from './kundoluk-push.js';
+import { pushReady, pushSchedule, sortCaptures } from './kundoluk-push.js';
 import { createArchiveUI } from './archive-ui.js';
 import { createPlanUI } from './plan-ui.js';
 import { createSettingsUI } from './settings-ui.js';
+import { createOfficeUI } from './office-ui.js';
 
 let api;
 const S = {
@@ -204,14 +205,15 @@ async function goWeek(id) {
 async function loadPub(v) { S.pub = S.week.published ? await api.getVersion(S.weekId, v || S.pubVersion) : null; }
 let AR = null;
 const ar = () => AR || (AR = createArchiveUI({ S, api, $, $$, toast, act, busy, openModal, closeModal, download, render, plural, refreshDir, loadWeek }));
-let PL = null, ST = null;
+let PL = null, ST = null, OF = null;
+const of = () => OF || (OF = createOfficeUI({ S, api, $, $$, toast, act, ask, busy, download, openModal, closeModal, render, plural, refreshDir, loadWeek }));
 const pl = () => PL || (PL = createPlanUI({ S, api, $, $$, toast, act, busy, download, openModal, closeModal, render, plural, refreshDir, loadWeek }));
-const st = () => ST || (ST = createSettingsUI({ S, api, $, $$, toast, act, render, refreshDir, renderSetup, renderPl3Card, onSaved: () => PL && PL.stale() }));
+const st = () => ST || (ST = createSettingsUI({ S, api, $, $$, toast, act, render, refreshDir, renderSetup, renderPl3Card, renderAccess: () => of().renderAccess(), renderBackups: () => of().renderBackups(), onSaved: () => PL && PL.stale() }));
 async function refreshDir() { const b = await api.bootstrap(); S.boot = b; S.dir = b.dir; S.settings = b.settings; }
 
 function loginModal() {
-  openModal(`<div class="hd"><h3>Вход</h3></div><div class="bd"><div class="field"><label>Пароль администратора</label><input type="password" id="pw" class="inp" autofocus></div></div>
-  <div class="ft"><button class="btn primary" data-act="login">Войти</button></div>`);
+  openModal(`<div class="hd"><h3>Вход</h3></div><div class="bd"><div class="field"><label>Пароль завуча</label><input type="password" id="pw" class="inp" autofocus></div></div>
+  <div class="ft"><a class="btn ghost" href="/vhod">Я не завуч</a><div class="spacer"></div><button class="btn primary" data-act="login">Войти</button></div>`);
   setTimeout(() => $('#pw') && $('#pw').focus(), 50);
 }
 
@@ -331,9 +333,9 @@ function renderSchedule() {
     <div class="spacer"></div>
     ${draft ? `${S.week.published ? `<label class="check"><input type="checkbox" data-act="show-changes" ${S.showChanges ? 'checked' : ''}> показать изменения</label>` : ''}
       <button class="btn" data-act="conflicts">Проверка ${cs.error ? `<span class="badge err">${cs.error}</span>` : ''}${cs.warn ? `<span class="badge warn">${cs.warn}</span>` : ''}${!cs.error && !cs.warn ? '<span class="badge ok">✓</span>' : ''}</button>
-      <button class="btn" data-act="multi-open" title="Подготовить сразу несколько недель вперёд">Несколько недель…</button>
+      <button class="btn" data-act="multi-open" title="Составить сразу все недели месяца или несколько недель вперёд">Составить на месяц…</button>
       <button class="btn" data-act="more">Ещё…</button>` : `<button class="btn" data-act="copy-next">Скопировать на след. неделю</button>${api.publicUrl() ? `<a class="btn" href="${api.publicUrl()}" target="_blank">Публичная страница ↗</a>` : ''}`}
-    <button class="btn" data-act="export" title="Скачать в формате лицея">⬇ Excel</button>
+    <button class="btn" data-act="excel-open" title="Неделя или сразу весь месяц — в формате лицея">⬇ Excel…</button>
   </div>`;
   const legend = (S.showChanges && draft) || (!draft && S.pubCompare && S.pub && S.pub.prevLessons) ? `<div class="legend" style="margin:-4px 0 10px"><span><i style="background:var(--ok)"></i>добавлено</span><span><i style="background:var(--warn)"></i>изменено</span><span><i style="background:var(--err)"></i>удалено</span></div>` : '';
   let body;
@@ -354,7 +356,7 @@ function renderStepper() {
     { k: 'draft', t: 'Черновик', ok: n > 0, v: n ? plural(n, 'занятие', 'занятия', 'занятий') : 'пусто', act: n ? ['gen-open', 'Составить'] : ['prep-this', 'Подготовить'], tip: 'Составить: недостающее по нагрузке добавляется без окон, лишнее убирается. Закреплённые 🔒 не трогаются.' },
     { k: 'check', t: 'Проверка', ok: n > 0 && !cs.error, bad: cs.error > 0, v: cs.error ? plural(cs.error, 'ошибка', 'ошибки', 'ошибок') : cs.warn ? `${cs.warn} предупр.` : 'без ошибок', act: ['conflicts', 'Открыть'], tip: 'Ошибки блокируют публикацию: преподаватель или группа в двух местах, урок в нерабочее время.' },
     { k: 'att', t: 'Внимание', ok: n > 0 && !att, bad: at.items.some((x) => x.sev === 'err'), v: att ? plural(att, 'пункт', 'пункта', 'пунктов') : 'всё в порядке', act: ['att-open', 'Смотреть'], tip: 'Нагрузка недели, отставание до конца года, анкеты, настройка — одним списком.' },
-    { k: 'subs', t: 'Замены', ok: true, v: subs || canc ? `замен ${subs}${canc ? `, не проведено ${canc}` : ''}` : 'нет', act: ['absence', 'Замена…'], tip: 'Заболел преподаватель — выберите его и дни: программа подберёт замены на все его уроки.' },
+    at.requests ? { k: 'subs', t: 'Замены', ok: false, bad: true, v: plural(at.requests, 'заявка', 'заявки', 'заявок'), act: ['rq-open', 'Ответить'], tip: 'Преподаватели сообщили, что не смогут провести занятия. Подберите замену или отклоните.' } : { k: 'subs', t: 'Замены', ok: true, v: subs || canc ? `замен ${subs}${canc ? `, не проведено ${canc}` : ''}` : 'нет', act: ['absence', 'Замена…'], tip: 'Заболел преподаватель — выберите его и дни: программа подберёт замены на все его уроки.' },
     { k: 'pub', t: 'Публикация', ok: !!w.published && !w.pendingChanges.total, v: w.published ? (pend ? `v${w.published.version} + ${pend} изм.` : `v${w.published.version}`) : 'не опубликовано', act: n && (!w.published || pend) ? ['publish', 'Опубликовать'] : null, tip: 'Опубликованную версию видят преподаватели (по своей ссылке) и журнал Kundoluk+.' },
     { k: 'kd', t: 'Kundoluk', ok: pushReady(), v: pushReady() ? 'запись включена' : 'запись не подключена', act: null, tip: 'Запись уроков в Kundoluk включится, когда мост поймает запрос сохранения урока в жүгүртмө.' },
   ];
@@ -622,7 +624,7 @@ function renderDrawer() {
     const areas = [...new Set(at.items.map((x) => x.area))];
     dr.innerHTML = `<div class="hd"><h3>Что требует внимания</h3><button class="btn ghost" data-act="conflicts">✕</button></div>
       <div class="filters"><button class="btn sm primary">Внимание <span class="badge">${at.items.length}</span></button><button class="btn sm" data-act="drawer-mode" data-v="conf">Конфликты уроков <span class="badge ${S.week.conflictSummary.error ? 'err' : ''}">${S.week.conflicts.length}</span></button></div>
-      <div class="bd">${at.items.length ? areas.map((a) => `<div class="att-area">${esc(a)}</div>` + at.items.filter((x) => x.area === a).map((x) => `<div class="citem"><span class="sev ${SEV[x.sev]}"></span><div style="flex:1">${esc(x.text)}</div>${x.action ? `<button class="btn sm" data-act="${x.action.act}" ${x.action.dir ? `data-dir="${x.action.dir}"` : ''} ${x.action.tab ? `data-v="${x.action.tab}"` : ''}>${{ 'goto-dir': 'Открыть', 'goto-load': 'К нагрузке', 'pl-goto': 'К плану', 'goto-set': 'Настроить', 'gen-open': 'Составить', conflicts: 'Показать', tab: 'Открыть' }[x.action.act] || '→'}</button>` : ''}</div>`).join('')).join('') : '<div class="note ok">Всё в порядке 👍</div>'}</div>`;
+      <div class="bd">${at.items.length ? areas.map((a) => `<div class="att-area">${esc(a)}</div>` + at.items.filter((x) => x.area === a).map((x) => `<div class="citem"><span class="sev ${SEV[x.sev]}"></span><div style="flex:1">${esc(x.text)}</div>${x.action ? `<button class="btn sm" data-act="${x.action.act}" ${x.action.dir ? `data-dir="${x.action.dir}"` : ''} ${x.action.tab ? `data-v="${x.action.tab}"` : ''}>${{ 'goto-dir': 'Открыть', 'goto-load': 'К нагрузке', 'pl-goto': 'К плану', 'goto-set': 'Настроить', 'gen-open': 'Составить', 'rq-open': 'Ответить', 'goto-grp': 'Открыть', conflicts: 'Показать', tab: 'Открыть' }[x.action.act] || '→'}</button>` : ''}</div>`).join('')).join('') : '<div class="note ok">Всё в порядке 👍</div>'}</div>`;
     return;
   }
   const cs = S.week.conflicts;
@@ -1084,7 +1086,7 @@ function openTeacherCard(id) {
 
 function renderSubjectsTab() {
   const sj = S.sjRules || (S.settings.subjectRules || []).map((r) => ({ ...r }));
-  let html = `<div class="card"><div class="hd"><h3>Правила предметов</h3><div class="spacer"></div><button class="btn sm" data-act="sj-rule-add">+ правило</button><button class="btn primary sm" data-act="sj-rule-save">Сохранить</button></div><div class="bd">
+  let html = of().renderRooms() + `<div class="card" style="margin-top:14px"><div class="hd"><h3>Правила предметов</h3><div class="spacer"></div><button class="btn sm" data-act="sj-rule-add">+ правило</button><button class="btn primary sm" data-act="sj-rule-save">Сохранить</button></div><div class="bd">
     <p class="hint" style="margin-top:0">Например: «Ф/В» → кабинет «с/з», не 1-й парой; «Информатика, ООП» → кабинет 2/208; «П/О» → только Вт, Чт. Пустые «Только дни» — любой день.</p>
     <table class="tlist"><thead><tr><th>Предмет содержит</th><th>Группа содержит</th><th>Кабинет</th><th>Не ставить пары</th><th>Только дни</th><th></th></tr></thead><tbody>
     ${sj.map((r, i) => `<tr data-sjr="${i}"><td><input class="inp" data-r="subject" value="${esc(r.subject || '')}" placeholder="Ф/В, физкульт"></td><td><input class="inp" data-r="group" value="${esc(r.group || '')}" placeholder="(все)"></td><td><input class="inp" data-r="room" value="${esc(r.room || '')}" style="width:80px"></td>
@@ -1115,9 +1117,9 @@ function renderKdTab() {
       </div></div>
       <div class="card"><div class="hd"><h3>Запись расписания в Kundoluk</h3></div><div class="bd">
         ${pushReady() ? '<div class="note ok">Подключено: «Опубликовать» сразу записывает расписание в Kundoluk.</div>' : `<div class="note warn">Ещё не подключено: неизвестен запрос, которым Kundoluk сохраняет урок в расписании («Жүгүртмө»). Мост его поймает сам:</div>
-        <ol style="margin:4px 0;padding-left:20px;line-height:1.7"><li>Включите мост (закладка «⚡» на вкладке Kundoluk).</li><li>В Kundoluk откройте расписание группы, поставьте один урок и сохраните; если есть кнопка «Опубликовать» — нажмите.</li><li>Нажмите здесь «Показать пойманные» → «Скопировать» и пришлите Claude.</li></ol>`}
+        <ol style="margin:4px 0;padding-left:20px;line-height:1.7"><li>Включите мост (закладка «⚡» на вкладке Kundoluk).</li><li>В Kundoluk откройте расписание группы, вручную поставьте предмет в одну клетку и сохраните. Кнопка «заполнить день» не подходит: она не показывает, как сохраняется отдельный урок.</li><li>Нажмите здесь «Показать пойманные» → «Скопировать» и пришлите Claude.</li></ol>`}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0"><button class="btn" data-act="kd-captures" ${i ? '' : 'disabled'}>Показать пойманные запросы</button>${(S.kdCaptures || []).length ? '<button class="btn" data-act="kd-copy">Скопировать</button>' : ''}<button class="btn" data-act="kd-plan">Проверить готовность черновика</button></div>
-        ${S.kdCaptures ? (S.kdCaptures.length ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px 10px">${S.kdCaptures.map((c) => `<div class="diffl"><b>${esc(c.method)}</b> ${esc(c.path)} <span class="muted">→ ${c.status}</span><div class="hint" style="white-space:pre-wrap;word-break:break-all">${esc(String(c.body).slice(0, 300))}</div></div>`).join('')}</div>` : '<div class="hint">Пока ничего не поймано.</div>') : ''}
+        ${S.kdCaptures && S.kdCaptures.length ? (() => { const c = sortCaptures(S.kdCaptures); return `<div class="note ${c.fresh.length ? 'ok' : 'warn'}">${c.known.length ? `Поймано и уже известно: ${c.known.map((k) => k.name).join(', ')}.<br>` : ''}${c.fresh.length ? `<b>Есть новые запросы: ${c.fresh.length}.</b> Среди них может быть сохранение урока — нажмите «Скопировать» и пришлите.` : '<b>Сохранение урока ещё не поймано.</b> Поставьте предмет в одну клетку вручную и сохраните.'}</div>`; })() : ''}${S.kdCaptures ? (S.kdCaptures.length ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px 10px">${S.kdCaptures.map((c) => `<div class="diffl"><b>${esc(c.method)}</b> ${esc(c.path)} <span class="muted">→ ${c.status}</span><div class="hint" style="white-space:pre-wrap;word-break:break-all">${esc(String(c.body).slice(0, 300))}</div></div>`).join('')}</div>` : '<div class="hint">Пока ничего не поймано.</div>') : ''}
         ${plan ? `<div class="note ${plan.problems.length ? 'warn' : 'ok'}" style="margin-top:8px">Готово к записи: <b>${plan.ready}</b> из ${plan.total} уроков.${plan.problems.length ? '<br>' + plan.problems.slice(0, 8).map((p) => `• ${esc(p.msg)} — ${p.count}`).join('<br>') : ''}</div>` : ''}
       </div></div></div>`;
     }
@@ -1319,16 +1321,24 @@ function renderGraph() {
 // ---------- несколько недель сразу ----------
 function openMulti() {
   const from = S.week.draft.length ? addDays(S.weekId, 7) : S.weekId;
-  openModal(`<div class="hd"><h3>Составить несколько недель</h3></div><div class="bd">
+  openModal(`<div class="hd"><h3>Составить на месяц</h3></div><div class="bd">
     <p style="margin-top:0">Программа готовит недели по очереди: каждая следующая учитывает часы, поставленные в предыдущих. Каникулы и П/П — по графику.</p>
-    <div class="row2"><div class="field"><label>Начиная с недели</label><input type="date" class="inp" id="mw-from" value="${from}"></div><div class="field"><label>Сколько недель</label><input type="number" class="inp" id="mw-n" min="1" max="20" value="4"></div></div>
+    <label class="check"><input type="radio" name="mw-t" value="month" checked> весь месяц</label><label class="check"><input type="radio" name="mw-t" value="range"> несколько недель подряд</label>
+    <div class="field" id="mw-month"><label>Месяц</label>${of().monthSel('mw-m', from.slice(0, 7) > of().curMonth() ? addDays(from, 5).slice(0, 7) : of().curMonth())}<span class="hint">Прошедшие недели не меняются.</span></div>
+    <div class="row2" id="mw-range" hidden><div class="field"><label>Начиная с недели</label><input type="date" class="inp" id="mw-from" value="${from}"></div><div class="field"><label>Сколько недель</label><input type="number" class="inp" id="mw-n" min="1" max="20" value="4"></div></div>
     <div class="field"><label>За основу</label><label class="check"><input type="radio" name="mw-b" value="prev" checked> предыдущая неделя — меняется только нужное</label><label class="check"><input type="radio" name="mw-b" value="empty"> каждую неделю с нуля по нагрузке</label></div>
     <label class="check"><input type="checkbox" id="mw-force"> Пересоставить и те недели, где черновик уже есть (закреплённые 🔒 останутся)</label>
     <div id="mw-res"></div></div>
     <div class="ft" id="mw-ft"><button class="btn" data-act="close">Отмена</button><button class="btn primary" data-act="multi-run">Составить</button></div>`);
 }
+// недели месяца: все, где в этот месяц попадает хотя бы один день Пн–Сб (то же правило — в Excel на месяц)
+function monthWeeks(m) {
+  const out = []; for (let w = addDays(localNow(Date.parse(m + '-01T00:00:00Z')).weekId, -7); w.slice(0, 7) <= m; w = addDays(w, 7)) if ([0, 1, 2, 3, 4, 5].some((d) => addDays(w, d).slice(0, 7) === m)) out.push(w); return out;
+}
 async function runMulti() {
-  const n = Math.max(1, Math.min(20, +$('#mw-n').value || 1)), v = $('#mw-from').value;
+  const month = $('[name=mw-t]:checked').value === 'month' ? $('#mw-m').value : null, list = month ? monthWeeks(month).filter((w) => w >= localNow().weekId) : null;
+  if (list && !list.length) return toast('Этот месяц уже прошёл', 'err');
+  const n = list ? list.length : Math.max(1, Math.min(20, +$('#mw-n').value || 1)), v = list ? list[0] : $('#mw-from').value;
   if (!v) return toast('Укажите, с какой недели начать', 'err');
   const from = isoDate(mondayOf(parseIso(v))), basis = $('[name=mw-b]:checked').value, force = $('#mw-force').checked;
   const run = S.multi = { rows: [] };
@@ -1342,7 +1352,7 @@ async function runMulti() {
     try { run.rows.push({ ...(await api.prepareWeek(w, { basis, force })), weekId: w }); } catch (e) { run.rows.push({ weekId: w, error: e.message || String(e) }); if (e.auth) { loginModal(); return; } }
   }
   draw(null); if (PL) PL.stale();
-  if ($('#mw-ft')) $('#mw-ft').innerHTML = '<button class="btn primary" data-act="close">Готово</button>';
+  if ($('#mw-ft')) $('#mw-ft').innerHTML = `${month ? '<button class="btn" data-act="mw-xlsx" data-m="' + month + '">⬇ Скачать месяц в Excel</button>' : ''}<button class="btn primary" data-act="close">Готово</button>`;
   if (S.multi === run) S.multi = null;
   S.boot = await api.bootstrap(); await loadWeek();
 }
@@ -1515,6 +1525,7 @@ function bindEvents() {
     if (el.tagName === 'A' && el.getAttribute('href') === '#') e.preventDefault();
     if (a && a.startsWith('ar-') && (await ar().onAct(a, el))) return;
     if (a && a.startsWith('pl-') && (await pl().onAct(a, el))) return;
+    if (a && await of().onAct(a, el)) return;
     if (a && a.startsWith('st-') && (await st().onAct(a, el))) return;
     switch (a) {
       case 'bg': if (e.target === el && downOnBg) closeModal(); break;
@@ -1614,6 +1625,8 @@ function bindEvents() {
       case 'export': { const r = await act(() => busy('Готовлю Excel…', () => api.exportXlsx(S.weekId, S.tab === 'published' ? 'published' : 'draft', S.pub ? S.pub.version : null))); if (r) download(r.blob, r.name); break; }
       case 'more': openModal(`<div class="hd"><h3>Черновик</h3></div><div class="bd" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start">
           <button class="btn" data-act="absence">⇄ Отсутствует преподаватель — подобрать замены</button>
+          <button class="btn" data-act="rq-open">✋ Заявки преподавателей</button>
+          <button class="btn" data-act="subs-journal">📋 Журнал замен</button>
           <button class="btn" data-act="apply-graph">📅 Расставить П/П по графику (и убрать уроки из дней практики и каникул)</button>
           <button class="btn" data-act="copy-prev">Скопировать прошлую неделю в черновик</button>
           <button class="btn" data-act="multi-open">Составить несколько недель…</button>
@@ -1638,6 +1651,7 @@ function bindEvents() {
       case 'cancel-undo': await act(() => api.cancelLesson(S.weekId, el.dataset.id, null), 'Урок проведён'); closeModal(); await loadWeek(); break;
       case 'sub-pick': await act(() => api.setSubstitute(S.weekId, el.dataset.id, el.dataset.t), 'Замена поставлена'); closeModal(); await loadWeek(); break;
       case 'sub-undo': await act(() => api.setSubstitute(S.weekId, el.dataset.id, null), 'Вернули преподавателя'); closeModal(); await loadWeek(); break;
+      case 'mw-xlsx': { const r = await act(() => busy('Собираю месяц…', () => api.exportMonth(el.dataset.m, 'auto'))); if (r) await download(r.blob, r.name); break; }
       case 'absence': openAbsence(el.dataset.t); break;
       case 'abs-find': {
         const tid = $('#abs-t').value, days = $$('[name=abs-day]:checked').map((x) => +x.value);
@@ -1753,7 +1767,7 @@ function bindEvents() {
       case 'kd-logout': await KD.logout(); closeModal(); toast('Вы вышли из Kundoluk, мост выключен'); break;
       case 'kd-captures': S.kdCaptures = await KD.captures(); render(); break;
       case 'kd-plan': { const r = await act(() => api.kundolukPlan(S.weekId, 'draft')); if (r) { S.kdPlan = r; render(); } break; }
-      case 'kd-copy': { const txt = JSON.stringify(S.kdCaptures || [], null, 1); try { await navigator.clipboard.writeText(txt); toast('Скопировано — пришлите это Claude'); } catch { download(new Blob([txt], { type: 'application/json' }), 'kundoluk-zaprosy.json'); } break; }
+      case 'kd-copy': { const c0 = sortCaptures(S.kdCaptures || []), txt = JSON.stringify(c0.fresh.length ? c0.fresh : S.kdCaptures || [], null, 1); try { await navigator.clipboard.writeText(txt); toast('Скопировано — пришлите это Claude'); } catch { download(new Blob([txt], { type: 'application/json' }), 'kundoluk-zaprosy.json'); } break; }
       case 'load-save': { const rows = readLoadRows(); const r = await act(() => api.saveLoad(rows), 'Нагрузка сохранена'); if (r) { S.loadRows = null; S.loadDirty = false; S.load = await api.loadReport(S.weekId); render(); } break; }
       case 'load-add': { const rows = readLoadRows(); rows.push({ id: 'new' + Date.now(), groupId: el.dataset.g, subject: '', teacherIds: [], pairsPerWeek: 1, room: '', subgroup: 0 }); S.loadRows = rows; S.loadDirty = true; render(); break; }
       case 'load-auto': { S.loadRows = readLoadRows().map((r) => (r.id === el.dataset.id ? { ...r, manual: false } : r)); S.loadDirty = true; render(); break; }
@@ -1782,6 +1796,8 @@ function bindEvents() {
     const el = e.target;
     if ((el.id === 'ar-file' || (el.dataset.act || '').startsWith('ar-')) && (await ar().onChange(el))) return;
     if ((el.dataset.act || '').startsWith('pl-') && (await pl().onChange(el))) return;
+    if (of().onChange(el)) return;
+    if (el.name === 'mw-t') { $('#mw-month').hidden = el.value !== 'month'; $('#mw-range').hidden = el.value === 'month'; return; }
     if (S.tab === 'settings' && !el.closest('#modal') && (await st().onChange(el))) return;
     if (el.id === 'fileInp') return handleFiles(el.files);
     if (el.id === 'weekDate' && el.value) { await goWeek(isoDate(mondayOf(parseIso(el.value)))); return; }

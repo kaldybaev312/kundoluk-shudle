@@ -4,55 +4,34 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Расписание · ПЛ №3</title>
-<link rel="stylesheet" href="/styles.css">
-<style>
-  body { background: #f4f5f7; }
-  .wrap { max-width: 980px; margin: 0 auto; padding: 16px; }
-  .days { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-top: 14px; }
-  .day h4 { margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
-  .day .it { display: grid; grid-template-columns: 52px 1fr; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-  .day .it:last-child { border-bottom: 0; }
-  .day .it b { font-variant-numeric: tabular-nums; }
-  .day .it .s { font-weight: 600; }
-  .day .it .m { color: var(--ink2); font-size: 12px; }
-</style>
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/people.css">
 </head>
 <body>
-<div class="wrap">
-  <div class="toolbar"><div class="brand"><div class="logo">K+</div>Расписание</div><div class="spacer"></div>
-    <select class="inp" id="who"></select>
-    <button class="btn" id="prev">‹</button><span id="wl" class="nowrap" style="font-weight:600"></span><button class="btn" id="next">›</button></div>
-  <div id="out"></div>
-</div>
+<div class="pwrap"><div class="ptop"><div class="brand"><div class="logo">K+</div>Расписание</div><div class="spacer"></div><select class="inp" id="who" aria-label="Группа или преподаватель"></select></div><div id="out"><p class="muted">Загрузка…</p></div></div>
 <script type="module">
-  import { DAYS, weekLabel, addDays, fmtDM, hueOf } from '/lib/util.js';
-  const q = new URLSearchParams(location.search);
-  let meta, week, who = q.get('who') || localStorage.getItem('view-who') || '';
-  const $ = (s) => document.querySelector(s);
-  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  // Ученик: расписание своей группы без входа. Преподавателя тоже можно выбрать — покажем его неделю.
+  import { $, $$, esc, call, weekHtml, weekNav } from '/people-ui.js';
+  import { weekLabel } from '/lib/util.js';
+  const q = new URLSearchParams(location.search), mem = { get: () => { try { return localStorage.getItem('view-who') || ''; } catch { return ''; } }, set: (v) => { try { localStorage.setItem('view-who', v); } catch { /* */ } } };
+  let who = q.get('group') ? 'g:' + q.get('group') : q.get('who') || mem.get(), week = q.get('week') || '', meta;
+  const fail = (e) => { $('#out').innerHTML = `<div class="note err">${esc(e.message)}</div>`; };
   async function init() {
-    meta = await (await fetch('/api/public/meta')).json();
-    week = q.get('week') || meta.currentWeek;
-    $('#who').innerHTML = '<option value="">Выберите группу или преподавателя</option><optgroup label="Группы">' + meta.groups.sort((a, b) => a.code.localeCompare(b.code)).map((g) => `<option value="g:${g.id}">${esc(g.code)}</option>`).join('') + '</optgroup><optgroup label="Преподаватели">' + meta.teachers.sort((a, b) => a.short.localeCompare(b.short, 'ru')).map((t) => `<option value="t:${t.id}">${esc(t.short)}</option>`).join('') + '</optgroup>';
-    $('#who').value = who; load();
+    meta = await call('/api/public/meta'); week = week || meta.currentWeek;
+    const opt = (k, xs, n) => xs.map((x) => `<option value="${k}:${x.id}">${esc(x[n])}</option>`).join(''), cmp = (n) => (a, b) => a[n].localeCompare(b[n], 'ru', { numeric: true });
+    $('#who').innerHTML = `<option value="">Выберите группу…</option><optgroup label="Группы">${opt('g', meta.groups.sort(cmp('code')), 'code')}</optgroup><optgroup label="Преподаватели">${opt('t', meta.teachers.sort(cmp('short')), 'short')}</optgroup>`;
+    $('#who').value = who; if ($('#who').value !== who) who = ''; load();
   }
   async function load() {
-    $('#wl').textContent = weekLabel(week);
-    if (!who) { $('#out').innerHTML = '<div class="empty-state"><h2>Выберите группу или преподавателя</h2></div>'; return; }
-    const [k, id] = who.split(':');
-    const r = await (await fetch(`/api/public/schedule?week=${week}&${k === 'g' ? 'group' : 'teacher'}=${id}`)).json();
-    if (!r.version) { $('#out').innerHTML = '<div class="empty-state"><h2>Расписание на эту неделю ещё не опубликовано</h2></div>'; return; }
-    let html = `<p class="hint">Версия ${r.version} · опубликовано ${new Date(r.publishedAt).toLocaleString('ru-RU')}</p><div class="days">`;
-    for (let d = 0; d < 6; d++) {
-      const ls = r.lessons.filter((l) => l.day === d);
-      html += `<div class="card day"><h4>${DAYS[d]} <span class="muted">${fmtDM(addDays(week, d))}</span></h4>${ls.length ? ls.map((l) => l.allDay ? `<div class="it" ${l.kind === 'training' ? `style="border-left:3px solid hsl(${hueOf(l.subject)} 55% 50%)"` : ''}><b>${l.spanStart || '—'}</b><div><div class="s">${l.kind === 'training' ? 'П/О — производственное обучение, весь день' : 'Производственная практика'}</div><div class="m">${k === 'g' ? esc((l.teachers || []).map((t) => t.short).join(', ')) : esc(l.groupCode)}${l.room ? ' · каб. ' + esc(l.room) : ''}${l.spanEnd ? ' · до ' + l.spanEnd : ''}</div></div></div>` : `<div class="it" style="border-left:3px solid hsl(${hueOf(l.subject)} 55% 50%)"><b>${l.start}</b><div><div class="s">${esc(l.subject)}${l.subgroup ? ` (${l.subgroup} п/г)` : ''}</div><div class="m">${k === 'g' ? esc(l.teachers.map((t) => t.short).join(', ')) : esc(l.groupCode)}${l.room ? ' · каб. ' + esc(l.room) : ''} · до ${l.end}</div></div></div>`).join('') : '<div class="it"><span></span><span class="muted">Нет занятий</span></div>'}</div>`;
-    }
-    $('#out').innerHTML = html + '</div>';
+    if (!who) { $('#out').innerHTML = '<div class="empty-state"><h2>Выберите свою группу</h2><p>Она запомнится, в следующий раз расписание откроется сразу.</p></div>'; return; }
+    const [k, id] = who.split(':'); let w;
+    if (k === 'g') w = await call(`/api/public/group/${encodeURIComponent(id)}?week=${week}`);
+    else { const r = await call(`/api/public/schedule?week=${week}&teacher=${encodeURIComponent(id)}`); w = { weekId: week, label: weekLabel(week), published: !!r.version, publishedAt: r.publishedAt, today: '', lessons: r.lessons.map((l) => ({ ...l, group: l.groupCode, start: l.spanStart || l.start, end: l.spanEnd || l.end, state: l.cancelled ? 'cancelled' : l.substituteFor ? 'substitute' : 'planned' })) }; }
+    $('#out').innerHTML = weekNav(w.label, w.weekId, meta.currentWeek) + (w.group && w.group.room ? `<p class="hint">Кабинет группы: <b>${esc(w.group.room)}</b></p>` : '') + (w.published ? weekHtml(w, { who: k === 'g' ? 'teacher' : 'group' }) + `<p class="hint" style="margin-top:14px">Обновлено ${new Date(w.publishedAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}. Замены появляются здесь сразу после решения завуча.</p>` : '<div class="empty-state"><h2>Расписание на эту неделю ещё не опубликовано</h2></div>');
+    $$('[data-wk]').forEach((b) => (b.onclick = () => { week = b.dataset.wk; load().catch(fail); }));
+    const t = $('.pday.today'); if (t && innerWidth < 760) t.scrollIntoView({ block: 'start' });
   }
-  $('#who').onchange = (e) => { who = e.target.value; localStorage.setItem('view-who', who); load(); };
-  $('#prev').onclick = () => { week = addDays(week, -7); load(); };
-  $('#next').onclick = () => { week = addDays(week, 7); load(); };
-  init();
+  $('#who').onchange = (e) => { who = e.target.value; mem.set(who); load().catch(fail); };
+  init().catch(fail);
 </script>
 </body>
 </html>

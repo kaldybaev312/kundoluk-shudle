@@ -6,6 +6,7 @@
   --font: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body { font: 13px/1.4 var(--font); color: var(--ink); background: var(--bg); }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -497,3 +498,8 @@ button.kpi { font: inherit; text-align: left; cursor: pointer; color: inherit; }
 .whatcard { margin: 12px 0; } .whatcard summary { cursor: pointer; padding: 11px 14px; } .whatcard .whatif { padding: 4px 14px 14px; }
 .simbar { margin-top: 12px; } .sim tr[data-act] { cursor: pointer; } .sim .pcell { min-width: 190px; } .sim .pcell .hint { margin-top: 3px; } .fx { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
 @media (max-width: 900px) { .prow, .modal .prow { grid-template-columns: 1fr; gap: 3px; } .simhead { flex-direction: column; } .card:has(> table.sim) { overflow-x: auto; } }
+
+/* ---------- заявки, доступ, кабинеты ---------- */
+.rqc { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; } .rqh { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.lrow { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; } .lrow code { background: #f5f6f8; border-radius: 6px; padding: 6px 9px; word-break: break-all; }
+.rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; } .rgrid label { display: grid; grid-template-columns: 1fr 84px; gap: 8px; align-items: center; margin: 0; } .rgrid span { font-weight: 500; }

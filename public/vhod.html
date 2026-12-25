@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вход · Расписание ПЛ №3</title>
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/people.css">
+</head>
+<body>
+<div class="pwrap narrow"><div class="ptop"><div class="brand"><div class="logo">K+</div>Расписание ПЛ №3</div></div>
+  <h1 style="font-size:20px;margin:6px 0 0">Кто вы?</h1>
+  <div class="big3">
+    <a href="/view"><span class="ic">🎓</span><div><b>Ученик</b><span>Расписание группы и замены. Вход не нужен</span></div></a>
+    <a href="#" id="tch"><span class="ic">👩‍🏫</span><div><b>Преподаватель или мастер</b><span id="tt">По личной ссылке: своё расписание, группы и заявка на замену</span></div></a>
+    <a href="/ruk"><span class="ic">🏛</span><div><b>Руководство</b><span>Замены, расписание на день и выполнение плана. Нужен код от завуча</span></div></a>
+    <a href="/"><span class="ic">🗂</span><div><b>Завуч</b><span>Составление расписания. Нужен пароль</span></div></a>
+  </div>
+  <p class="note" id="msg" hidden></p></div>
+<script>
+  // личная ссылка преподавателя запоминается на его телефоне, когда он открывает её первый раз
+  let mine = null; try { mine = localStorage.getItem('ks-teacher-link'); } catch { /* */ }
+  document.getElementById('tch').onclick = (e) => { e.preventDefault(); if (mine && /^\/s\/[\w-]+$/.test(mine)) { location.href = mine; return; } const m = document.getElementById('msg'); m.hidden = false; m.textContent = 'Откройте личную ссылку, которую прислал завуч. После первого входа эта кнопка будет открывать вашу страницу сама.'; };
+  if (mine) document.getElementById('tt').textContent = 'Открыть мою страницу';
+</script>
+</body>
+</html>

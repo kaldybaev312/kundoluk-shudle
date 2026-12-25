@@ -3,7 +3,7 @@
 import { ScheduleService } from '../lib/service.js';
 import { LocalStore } from '../lib/stores.js';
 import { parseWorkbook } from '../lib/parser.js';
-import { buildWorkbook } from '../lib/export-xlsx.js';
+import { buildWorkbook, buildMonthWorkbook } from '../lib/export-xlsx.js';
 import { buildTeacherReport, buildGroupReport } from '../lib/report-xlsx.js';
 import { buildPlanReport, planReportName } from '../lib/report-docx.js';
 import { weekIdOf } from '../lib/util.js';
@@ -57,6 +57,19 @@ export class LocalApi {
     if (!data.groups.length) throw new Error('В отчёт не попала ни одна группа: нужна нагрузка с часами в год');
     return { blob: await docx.Packer.toBlob(buildPlanReport(docx, data, { detail: o.detail !== false })), name: planReportName(data) };
   }
+  requestList(status) { return this.svc.requestList({ status }); }
+  requestPlan(id) { return this.svc.requestPlan(id); }
+  requestAccept(id, o) { return this.svc.requestAccept(id, o); }
+  requestDecline(id, note) { return this.svc.requestDecline(id, note); }
+  subsJournal(from, to) { return this.svc.subsJournal({ from, to }); }
+  async access() { return { open: true, manager: null }; }
+  accessManager() { throw new Error('В демо-версии входа по ролям нет'); }
+  async backups() { return []; }
+  backupMake() { throw new Error('В демо-версии копию можно только скачать'); }
+  backupGet() { return this.backupMake(); }
+  backupRestore() { return this.backupMake(); }
+  fillRooms(w, o) { return this.svc.fillRooms(w, o || {}); }
+  async exportMonth(m, which) { const wb = await buildMonthWorkbook(window.ExcelJS, await this.svc.exportMonth(m, which)); return { blob: new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name: `Расписание_${m}.xlsx` }; }
   simulate(w, what) { return this.svc.simulate(w, what || {}); }
   forecast(w, g) { return this.svc.forecast(w, g); }
   substitutes(w, id) { return this.svc.substitutes(w, id); }

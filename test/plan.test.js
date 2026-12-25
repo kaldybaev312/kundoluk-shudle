@@ -329,3 +329,86 @@ test('отчёт в Word: сводка, страница группы, исто�
   const one = await s.planReport(wk, { groupIds: ['D2'] }); assert.equal(one.groups.length, 1);
   assert.equal(planReportName(one), 'Выполнение_плана_ДО-2-1_2027-01-11.docx'); assert.match(await text(one), /группа ДО\/2-1/);
 });
+
+// ---------- заявки, роли, копии, кабинеты, месяц ----------
+const WD = '2027-01-11', T0 = Date.parse('2027-01-11T02:00:00Z'); // понедельник, 08:00 в Бишкеке
+async function school() {
+  const s = await service();
+  await s.saveSettings({ kundolukMaster: false });
+  await s.saveDirectory({ groups: [{ id: 'G1', code: 'ДО-1', slots: S1, ends: E1, curator: 'Мастеров Марат Маратович', homeRoom: '101' }, { id: 'G2', code: 'ДО-2', slots: S1, ends: E1, homeRoom: '102' }],
+    teachers: [{ id: 'T1', short: 'Первый А.', full: 'Первый Асан', surveyToken: 'tok1' }, { id: 'T2', short: 'Второй Б.', full: 'Второй Бакыт', surveyToken: 'tok2' }, { id: 'T3', short: 'Мастеров М. М.', full: 'Мастеров Марат Маратович', surveyToken: 'tok3' }] });
+  const l = (id, g, d, i, t, x = {}) => ({ id, groupId: g, day: d, start: S1[i], end: E1[i], subject: 'Физика', subjectFull: 'Физика', kind: 'lesson', teacherIds: [t], ...x });
+  await s.applyGenerated(WD, [l('a', 'G1', 0, 0, 'T1'), l('b', 'G1', 0, 2, 'T1'), l('c', 'G2', 1, 0, 'T1'), l('d', 'G2', 0, 1, 'T2')]);
+  await s.publish(WD, { force: true });
+  return s;
+}
+test('заявка: только до начала занятия, без повторов; чужие заявки и группы закрыты', async () => {
+  const s = await school(), at = (h, m = 0) => T0 + ((h - 8) * 60 + m) * 60000;
+  await assert.rejects(s.requestCreate('tok1', { date: WD, lessonIds: ['a'], reason: 'болезнь' }, at(8, 5)), /уже началось/);
+  await assert.rejects(s.requestCreate('tok1', { date: WD, reason: 'болезнь' }, at(15)), /уже начались/);
+  await assert.rejects(s.requestCreate('tok1', { date: '2027-01-10', reason: 'болезнь' }, at(8)), /прошёл/);
+  await assert.rejects(s.requestCreate('tok1', { date: WD, lessonIds: ['d'], reason: 'болезнь' }, at(7)), /обновите/, 'чужое занятие');
+  await assert.rejects(s.requestCreate('нет', { date: WD, reason: 'болезнь' }, at(7)), /недействительна/);
+  const r = await s.requestCreate('tok1', { date: WD, lessonIds: ['b'], reason: 'командировка', proposeTeacherId: 'T2' }, at(8, 5));
+  assert.equal(r.status, 'new'); assert.equal(r.propose, 'Второй Б.'); assert.equal(r.whole, false);
+  await assert.rejects(s.requestCreate('tok1', { date: WD, lessonIds: ['b'], reason: 'болезнь' }, at(8, 6)), /уже отправлена/);
+  await assert.rejects(s.requestWithdraw('tok2', r.id), /не найдена/);
+  assert.equal((await s.getWeek(WD)).draft.find((l) => l.id === 'b').teacherIds[0], 'T1', 'заявка сама расписание не меняет');
+  assert.equal((await s.teacherHome('tok3')).groups[0].code, 'ДО-1', 'куратор видит свою группу');
+  assert.equal((await s.teacherGroupWeek('tok3', 'G1', WD)).lessons.length, 2);
+  await assert.rejects(s.teacherGroupWeek('tok3', 'G2', WD), /не ваша/);
+});
+test('заявка: замена видна всем сразу, остальные правки черновика — нет; причина ученикам не показывается', async () => {
+  const s = await school(); const r = await s.requestCreate('tok1', { date: WD, lessonIds: ['b'], reason: 'болезнь', proposeTeacherId: 'T2' }, T0 - 3600000);
+  await s.moveLesson(WD, 'd', { day: 3, start: S1[0] }); // незаконченная правка завуча
+  const p = await s.requestPlan(r.id); assert.deepEqual(p.lessons.map((l) => l.lessonId), ['b']); const o = p.lessons[0].options[p.lessons[0].best]; assert.equal(o.teacherId, 'T2'); assert.match(o.label, /предлагает сам/);
+  const a = await s.requestAccept(r.id, { pairs: [{ lessonId: 'b', type: 'teacher', teacherId: 'T2' }], note: 'Выздоравливайте' }); assert.equal(a.version, 2);
+  const g1 = await s.groupWeek('G1', WD), b = g1.lessons.find((l) => l.id === 'b'); assert.deepEqual([b.state, b.teachers, b.was], ['substitute', ['Второй Б.'], ['Первый А.']]);
+  assert.equal((await s.groupWeek('G2', WD)).lessons.find((l) => l.id === 'd').day, 0, 'перенос остался в черновике');
+  await assert.rejects(s.requestAccept(r.id, {}), /уже ответили/);
+  await s.cancelLesson(WD, 'a', 'болеет гриппом'); await s.publishLessons(WD, ['a'], 'Отмена');
+  assert.doesNotMatch(JSON.stringify([await s.publicSchedule({ weekId: WD }), await s.groupWeek('G1', WD), await s.dayOverview(WD)]), /грипп|болезнь|tok1/);
+  const j = await s.subsJournal({ from: WD, to: '2027-01-16' }); assert.deepEqual(j.total, { subs: 1, cancelled: 1 }); assert.equal(j.absent[0].short, 'Первый А.'); assert.equal(j.subs[0].short, 'Второй Б.');
+  assert.deepEqual((await s.dayOverview(WD)).counts, { lessons: 3, subs: 1, cancelled: 1, practice: 0 });
+});
+test('заявка на весь день до публикации: программа не ставит этому преподавателю занятия', async () => {
+  const s = await school(), wk = '2027-01-18'; const r = await s.requestCreate('tok1', { date: '2027-01-19', reason: 'командировка' }, T0);
+  assert.equal(r.whole, true); await s.requestAccept(r.id, {});
+  await s.store.set('load', { rows: [0, 1, 2, 3].map((i) => ({ id: 'r' + i, groupId: 'G1', subject: 'П' + i, subjectFull: 'П' + i, kind: 'lesson', teacherIds: ['T1'], pairsPerWeek: 3, source: 'manual' })) });
+  const g = await s.generate(wk, { mode: 'rebuild', iterations: 3000 }); assert.ok(g.lessons.length >= 9 && g.lessons.every((l) => l.day !== 1));
+});
+test('вход: роли, подбор пароля, смена кода; в копию коды не попадают', async () => {
+  const { Access } = await import('../lib/access-node.js'), { Backups } = await import('../lib/backup-node.js');
+  const s = await school(), a = new Access(s.store, 'пароль-завуча');
+  await assert.rejects(a.loginManager('123456', 'x'), /не включён/); await assert.rejects(a.setManager('123'), /не меньше 6/);
+  await a.setManager('код-руководства'); const m = (await a.loginManager('код-руководства', 'x')).token, z = (await a.loginAdmin('пароль-завуча', 'x')).token;
+  assert.deepEqual([await a.role(m), await a.role(z), await a.role(''), await a.role(m + 'x'), await a.role(z, Date.now() + 40 * 86400000)], ['manager', 'admin', null, null, null]);
+  assert.equal(await new Access(s.store, 'другой пароль').role(z), null, 'после смены пароля старый вход не действует');
+  for (let i = 0; i < 8; i++) await assert.rejects(a.loginAdmin('мимо', 'y'), /Неверный/);
+  await assert.rejects(a.loginAdmin('пароль-завуча', 'y'), /Слишком много/); assert.ok((await a.loginAdmin('пароль-завуча', 'z')).token, 'другой адрес не заблокирован');
+  await new Promise((r) => setTimeout(r, 3)); await a.setManager('новый-код'); assert.equal(await a.role(m), null);
+  assert.doesNotMatch(JSON.stringify(await s.store.get('access')), /код-руководства|новый-код|пароль/);
+  const b = new Backups(s.store, s); assert.ok(await b.tick(T0)); assert.equal(await b.tick(T0 + 3600000), null, 'за день — одна'); assert.ok(await b.tick(T0 + 86400000));
+  const data = await b.read('2027-01-11'); assert.ok(data.dir && !('access' in data) && !Object.keys(data).some((k) => k.startsWith('bak')));
+  await s.saveDirectory({ groups: [{ id: 'G1', code: 'ДРУГАЯ' }] }); await b.restore('2027-01-11'); assert.equal((await s.dir()).groups.find((g) => g.id === 'G1').code, 'ДО-1');
+  assert.ok((await b.list()).some((x) => x.kind === 'before')); assert.ok(await a.role((await a.loginManager('новый-код', 'q')).token), 'восстановление не сбросило вход');
+  for (let i = 2; i < 40; i++) await b.tick(T0 + i * 86400000); const autos = (await b.list()).filter((x) => x.kind === 'auto'); assert.ok(autos.length <= 17 && autos.some((x) => x.id === '2027-02-01'), `хранится ${autos.length}`);
+});
+test('кабинеты: группа сидит у себя, исключения — правило предмета и свой кабинет преподавателя', async () => {
+  const { roomFor } = await import('../lib/rooms.js'); const g = { homeRoom: '101' }, S = { subjectRules: [{ id: 'x', subject: 'Физкультура', room: 'с/з' }] };
+  assert.equal(roomFor({ subject: 'Химия', subjectFull: 'Химия' }, g, { room: '305' }, S), '101');
+  assert.equal(roomFor({ subject: 'Химия', subjectFull: 'Химия' }, g, { room: '305', ownRoom: true }, S), '305');
+  assert.equal(roomFor({ subject: 'Физкультура', subjectFull: 'Физкультура' }, g, { room: '305', ownRoom: true }, S), 'с/з');
+  assert.equal(roomFor({ subject: 'Химия', row: { room: '7' } }, g, {}, S), '7'); assert.equal(roomFor({ subject: 'П/П', kind: 'practice' }, g, {}, S), '');
+  const s = await school(); await s.upsertLesson(WD, { groupId: 'G1', day: 2, start: S1[0], subject: 'Химия', teacherIds: ['T2'] }); assert.equal((await s.getWeek(WD)).draft.find((l) => l.subject === 'Химия').room, '101');
+  const r = await s.fillRooms(WD); assert.equal(r.set, 4); assert.equal((await s.getWeek(WD)).draft.find((l) => l.id === 'd').room, '102');
+});
+test('месяц: какие недели входят, один файл Excel; время лицея — Бишкек', async () => {
+  const { localNow } = await import('../lib/util.js'), { buildMonthWorkbook } = await import('../lib/export-xlsx.js'), ExcelJS = (await import('exceljs')).default;
+  assert.deepEqual(localNow(Date.parse('2027-01-10T19:30:00Z')), { date: '2027-01-11', time: '01:30', min: 90, dow: 0, weekId: '2027-01-11' });
+  const s = await school(); assert.deepEqual(s.monthWeeks('2027-01'), ['2026-12-28', '2027-01-04', '2027-01-11', '2027-01-18', '2027-01-25']); assert.deepEqual(s.monthWeeks('2027-08').slice(0, 2), ['2027-08-02', '2027-08-09'], '1 августа — воскресенье');
+  await assert.rejects(s.exportMonth('2027-03'), /ни одной/); await s.copyWeek(WD, '2027-01-18', 'draft');
+  const m = await s.exportMonth('2027-01'); assert.deepEqual(m.weeks.map((w) => w.source), [null, null, 'published', 'draft', null]);
+  const wb = await buildMonthWorkbook(ExcelJS, m); assert.equal(wb.worksheets[0].name, 'Содержание'); const txt = JSON.stringify(wb.worksheets[1].getSheetValues()); assert.match(txt, /11 ПО 16/); assert.match(txt, /18 ПО 23/); assert.match(txt, /Физика/);
+  assert.equal(wb.worksheets[1].rowBreaks ? wb.worksheets[1].rowBreaks.length : 1, 1);
+});

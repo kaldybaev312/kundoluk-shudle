@@ -6,6 +6,15 @@
 // По ним заполняется PUSH ниже; до этого публикация пишет только на сайт программы и в API журнала.
 import { KD } from './kundoluk.js';
 
+// Что уже поймано (25.12.2026): создание недели, заполнение дня, проверка накладок и публикация. Среди них нет сохранения урока
+// («предмет в клетку»), а без него публиковать нельзя: неделя перезапишется старым жүгүртмө.
+export const KNOWN = [[/insertnewunischeduleweek/i, 'создание недели'], [/filljugurtmoday/i, 'заполнение дня (кнопкой)'], [/analyzeunischedulepublishconflicts/i, 'проверка накладок'], [/publishunischeduleweek/i, 'публикация недели'], [/gradeschedulepublishdata/i, 'список недель группы']];
+// Разобрать пойманное: что известно, а что похоже на сохранение урока
+export function sortCaptures(xs) {
+  const known = KNOWN.map(([re, name]) => ({ name, n: xs.filter((c) => re.test(c.path)).length })).filter((k) => k.n);
+  const fresh = xs.filter((c) => String(c.method).toUpperCase() !== 'GET' && !KNOWN.some(([re]) => re.test(c.path)));
+  return { known, fresh };
+}
 export const PUSH = null; // { savePath, buildBody(item, ctx), publishPath?, buildPublishBody?(ctx) }
 
 export const pushReady = () => !!PUSH;

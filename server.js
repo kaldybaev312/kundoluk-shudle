@@ -3,7 +3,6 @@ import express from 'express';
 import multer from 'multer';
 import XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
-import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -11,10 +10,12 @@ import { parseWorkbook } from './lib/parser.js';
 import { ScheduleService } from './lib/service.js';
 import { FileStore, MongoStore } from './lib/stores-node.js';
 import { buildTeacherReport, buildGroupReport } from './lib/report-xlsx.js';
-import { buildWorkbook } from './lib/export-xlsx.js';
+import { buildWorkbook, buildMonthWorkbook } from './lib/export-xlsx.js';
 import * as docx from 'docx';
 import { buildPlanReport, planReportName } from './lib/report-docx.js';
-import { weekIdOf } from './lib/util.js';
+import { localNow } from './lib/util.js';
+import { Access } from './lib/access-node.js';
+import { Backups } from './lib/backup-node.js';
 import { createRelay } from './lib/relay.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -27,8 +28,10 @@ try {
 } catch { /* нет .env */ }
 
 const env = process.env;
+if (!env.TZ) env.TZ = 'Asia/Bishkek'; // сервер может стоять в другой стране, а расписание — по времени лицея
 const store = env.MONGODB_URI ? new MongoStore(env.MONGODB_URI, env.MONGODB_DB || 'kundoluk_schedule') : new FileStore(env.DATA_DIR || path.join(__dirname, 'data'));
 const svc = new ScheduleService(store);
+const backups = new Backups(store, svc);
 
 const app = express();
 const jsonBody = express.json({ limit: '20mb' });
@@ -36,18 +39,14 @@ app.use((req, res, next) => (req.path.startsWith('/api/relay/') ? next() : jsonB
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024, files: 10 } });
 
 // ---------- доступ ----------
-const SECRET = env.ADMIN_PASSWORD || '';
-const tokenOf = (p) => crypto.createHash('sha256').update('ks:' + p).digest('hex');
-const requireAdmin = (req, res, next) => {
-  if (!SECRET) return next();
-  if (req.get('x-auth') === tokenOf(SECRET)) return next();
-  res.status(401).json({ error: 'Нужен вход', auth: true });
+// Роли: admin (завуч) — всё; manager (руководство) — только просмотр по адресам /api/ruk. Преподаватель входит по личной ссылке,
+// ученик смотрит опубликованное расписание без входа.
+app.set('trust proxy', 1); // за прокси Render: настоящий адрес нужен, чтобы ограничить подбор пароля
+const access = new Access(store, env.ADMIN_PASSWORD || '');
+const allow = (...roles) => async (req, res, next) => {
+  try { if (roles.includes(await access.role(req.get('x-auth')))) return next(); res.status(401).json({ error: 'Нужен вход', auth: true }); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 };
-app.post('/api/login', (req, res) => {
-  if (!SECRET) return res.json({ token: '' });
-  if (req.body && req.body.password === SECRET) return res.json({ token: tokenOf(SECRET) });
-  res.status(401).json({ error: 'Неверный пароль' });
-});
+const requireAdmin = allow('admin');
 
 const h = (fn) => async (req, res) => {
   try { res.json(await fn(req, res)); } catch (e) {
@@ -55,6 +54,18 @@ const h = (fn) => async (req, res) => {
     res.status(status).json({ error: e.message, code: e.code });
   }
 };
+
+app.post('/api/login', h((req) => access.loginAdmin((req.body || {}).password, req.ip)));
+app.post('/api/ruk/login', h((req) => access.loginManager((req.body || {}).code, req.ip)));
+
+// ---------- руководство: только просмотр ----------
+const ruk = express.Router();
+ruk.use(allow('manager', 'admin'));
+ruk.get('/day', h((req) => svc.dayOverview(req.query.date)));
+ruk.get('/subs', h((req) => svc.subsJournal({ from: req.query.from, to: req.query.to })));
+ruk.get('/plan', h((req) => svc.planBrief(req.query.week)));
+ruk.post('/plan-report.docx', (req, res) => sendPlanReport(res, localNow().weekId, req.body || {}));
+app.use('/api/ruk', ruk);
 
 // ---------- мост к Kundoluk: ретранслятор ----------
 // Закладка «⚡» на вкладке kundoluk.edu.gov.kg шлёт «простые» запросы (text/plain, без предзапроса CORS).
@@ -92,16 +103,22 @@ app.get('/api/survey-common/:ct/find', h((req) => svc.surveyFind(req.params.ct, 
 app.post('/api/survey-common/:ct/claim', h((req) => svc.surveyClaim(req.params.ct, (req.body || {}).teacherId)));
 app.get('/s/c/:ct', (req, res) => res.sendFile(path.join(__dirname, 'public', 'survey.html')));
 app.get('/api/survey/:token/schedule', h((req) => svc.teacherSchedule(req.params.token, req.query.week)));
+app.get('/api/survey/:token/home', h((req) => svc.teacherHome(req.params.token)));
+app.get('/api/survey/:token/group/:g', h((req) => svc.teacherGroupWeek(req.params.token, req.params.g, req.query.week)));
+app.get('/api/survey/:token/candidates', h((req) => svc.requestCandidates(req.params.token, req.query.date, String(req.query.ids || '').split(',').filter(Boolean))));
+app.post('/api/survey/:token/requests', h((req) => svc.requestCreate(req.params.token, req.body || {})));
+app.post('/api/survey/:token/requests/:id/withdraw', h((req) => svc.requestWithdraw(req.params.token, req.params.id)));
+app.get('/api/public/group/:g', h((req) => svc.groupWeek(req.params.g, req.query.week)));
 app.get('/s/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'survey.html')));
 app.get('/api/public/meta', (req, res, next) => { res.set('Access-Control-Allow-Origin', '*'); next(); }, h(async () => {
   const d = await svc.dir();
-  return { groups: d.groups.filter((g) => !g.inactive).map(({ id, code, name, kundolukId }) => ({ id, code, name, kundolukId })), teachers: d.teachers.map(({ id, short, full, kundolukId }) => ({ id, short, full, kundolukId })), weeks: await svc.weeks(), currentWeek: weekIdOf(new Date()) };
+  return { groups: d.groups.filter((g) => !g.inactive).map(({ id, code, name, kundolukId }) => ({ id, code, name, kundolukId })), teachers: d.teachers.map(({ id, short, full, kundolukId }) => ({ id, short, full, kundolukId })), weeks: await svc.weeks(), currentWeek: localNow().weekId };
 }));
 
 // ---------- админка ----------
 const api = express.Router();
 api.use(requireAdmin);
-api.get('/bootstrap', h(async () => ({ ...(await svc.bootstrap()), mode: 'server', storage: env.MONGODB_URI ? 'mongo' : 'file' })));
+api.get('/bootstrap', h(async () => ({ ...(await svc.bootstrap()), mode: 'server', storage: env.MONGODB_URI ? 'mongo' : 'file', open: access.open })));
 api.get('/weeks/:w', h((req) => svc.getWeek(req.params.w)));
 api.get('/weeks/:w/versions{/:v}', h((req) => svc.getVersion(req.params.w, req.params.v)));
 
@@ -175,7 +192,16 @@ api.get('/weeks/:w/export.xlsx', async (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-api.get('/load', h((req) => svc.loadReport(req.query.week || weekIdOf(new Date()))));
+api.get('/months/:m/export.xlsx', async (req, res) => {
+  try {
+    const wb = await buildMonthWorkbook(ExcelJS, await svc.exportMonth(req.params.m, String(req.query.which || 'auto')));
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`Расписание_${req.params.m}.xlsx`)}`);
+    await wb.xlsx.write(res); res.end();
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+api.get('/load', h((req) => svc.loadReport(req.query.week || localNow().weekId)));
 // ---------- архив ----------
 api.get('/archive', h(() => svc.archiveList()));
 api.get('/archive/unmatched', h(() => svc.archiveUnmatched()));
@@ -248,17 +274,17 @@ api.post('/kundoluk/weeks', h((req) => svc.applyKundolukWeeks(req.body || {})));
 api.post('/graph/from-kundoluk', h((req) => svc.graphFromKundoluk(req.body.types)));
 api.post('/graph/paint', h((req) => svc.paintGraph(req.body || {})));
 // отчёт для руководства в Word: { groupIds: [] — только эти группы, detail — страница на каждую группу }
-api.post('/weeks/:w/plan-report.docx', async (req, res) => {
+api.post('/weeks/:w/plan-report.docx', (req, res) => sendPlanReport(res, req.params.w, req.body || {}));
+async function sendPlanReport(res, weekId, { groupIds, detail }) {
   try {
-    const { groupIds, detail } = req.body || {};
-    const data = await svc.planReport(req.params.w, { groupIds });
+    const data = await svc.planReport(weekId, { groupIds });
     if (!data.groups.length) throw new Error('В отчёт не попала ни одна группа: нужна нагрузка с часами в год');
     const buf = await docx.Packer.toBuffer(buildPlanReport(docx, data, { detail: detail !== false }));
     res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(planReportName(data))}`);
     res.send(buf);
   } catch (e) { res.status(400).json({ error: e.message }); }
-});
+}
 api.post('/weeks/:w/simulate', h((req) => svc.simulate(req.params.w, req.body || {})));
 api.post('/weeks/:w/apply-graph', h((req) => svc.applyGraphToWeek(req.params.w)));
 api.get('/weeks/:w/forecast/:g', h((req) => svc.forecast(req.params.w, req.params.g)));
@@ -286,16 +312,37 @@ api.get('/weeks/:w/kundoluk-plan', h((req) => svc.kundolukPlan(req.params.w, req
 api.post('/weeks/:w/kundoluk-pushed', h((req) => svc.markKundolukPushed(req.params.w, req.body.version, req.body.result || {})));
 
 api.get('/backup', h(() => svc.backup()));
-api.post('/restore', h((req) => svc.restore(req.body || {})));
+api.post('/restore', h(async (req) => { await backups.make('before'); return svc.restore(req.body || {}); }));
+// ежедневные копии в базе
+api.get('/backups', h(() => backups.list()));
+api.post('/backups', h(() => backups.make('manual')));
+api.get('/backups/:id', h((req) => backups.read(req.params.id)));
+api.post('/backups/:id/restore', h((req) => backups.restore(req.params.id)));
+// вход руководства: включить с кодом, сменить код, выключить
+api.get('/access', h(() => access.status()));
+api.post('/access/manager', h((req) => access.setManager((req.body || {}).code)));
+// заявки преподавателей
+api.get('/requests', h((req) => svc.requestList({ status: req.query.status || null })));
+api.get('/requests/:id/plan', h((req) => svc.requestPlan(req.params.id)));
+api.post('/requests/:id/accept', h(async (req) => {
+  const r = await svc.requestAccept(req.params.id, req.body || {});
+  if (r.version && pl3On() && (await svc.settings()).pl3AutoSend !== false) pl3Send(r.request.weekId).catch(() => {});
+  return r;
+}));
+api.post('/requests/:id/decline', h((req) => svc.requestDecline(req.params.id, (req.body || {}).note)));
+api.get('/subs', h((req) => svc.subsJournal({ from: req.query.from, to: req.query.to })));
+api.post('/weeks/:w/fill-rooms', h((req) => svc.fillRooms(req.params.w, req.body || {})));
 app.use('/api', api);
 
 // ---------- статика ----------
 app.use('/lib', express.static(path.join(__dirname, 'lib')));
 app.use(express.static(path.join(__dirname, 'public')));
-app.get('/view', (req, res) => res.sendFile(path.join(__dirname, 'public', 'view.html')));
+for (const [url, file] of [['/view', 'view.html'], ['/ruk', 'ruk.html'], ['/vhod', 'vhod.html']]) app.get(url, (req, res) => res.sendFile(path.join(__dirname, 'public', file)));
 
 const port = +env.PORT || 3070;
 // автопилот: каждые 10 минут проверяем, не пора ли подготовить следующую неделю
+const backupTick = () => backups.tick().then((r) => r && console.log('Копия за день:', r.id)).catch((e) => console.error('Копия за день:', e.message));
+setInterval(backupTick, 10 * 60 * 1000); setTimeout(backupTick, 20000);
 const tick = () => svc.autopilotTick().then((r) => r && console.log('Автопилот:', JSON.stringify(r))).catch((e) => console.error('Автопилот:', e.message));
 setInterval(tick, 10 * 60 * 1000); setTimeout(tick, 15000);
 if (env.MONGODB_URI) store.keys('dir').then(() => console.log('База данных подключена')).catch((e) => console.error(e.message)); // подключаемся заранее, чтобы первый экран открылся быстро
