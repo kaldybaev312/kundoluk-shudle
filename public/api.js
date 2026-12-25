@@ -44,6 +44,11 @@ export class HttpApi {
   graphFromKundoluk(types) { return this._r('POST', '/api/graph/from-kundoluk', { types }); }
   applyGraph(w) { return this._r('POST', `/api/weeks/${w}/apply-graph`); }
   paintGraph(o) { return this._r('POST', '/api/graph/paint', o); }
+  async planReportDocx(w, o) {
+    const res = await this._r('POST', `/api/weeks/${w}/plan-report.docx`, o || {}, true);
+    const m = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') || '');
+    return { blob: await res.blob(), name: m ? decodeURIComponent(m[1]) : `Выполнение_плана_${w}.docx` };
+  }
   simulate(w, what) { return this._r('POST', `/api/weeks/${w}/simulate`, what || {}); }
   forecast(w, g) { return this._r('GET', `/api/weeks/${w}/forecast/${g}`); }
   substitutes(w, id) { return this._r('GET', `/api/weeks/${w}/lessons/${id}/substitutes`); }

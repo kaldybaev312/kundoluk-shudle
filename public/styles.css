@@ -485,3 +485,15 @@ td.yc.past { opacity: .55; } td.yc.yout { opacity: .25; }
 .tlist.hrs { max-width: 560px; } .tlist.hrs td { vertical-align: middle; }
 @media (max-width: 900px) { .dcols { grid-template-columns: 1fr; } .pgnote { flex-direction: column; align-items: stretch; } .pgbar { position: static; } }
 @media (max-width: 600px) { .pgform .row3, .pgform .row2 { grid-template-columns: 1fr; } .pgact small { display: none; } .pgtable { min-width: 720px; } .card:has(> .pgtable) { overflow-x: auto; } }
+
+/* ---------- План на год → Успеем ли к концу года ---------- */
+.simhead { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 10px; } .simhead > div { flex: 1; } .simhead h2 { margin: 0 0 2px; font-size: 18px; } .simhead .hint { margin: 0; } .simhead .btn { flex: none; }
+button.kpi { font: inherit; text-align: left; cursor: pointer; color: inherit; } button.kpi:not(:disabled):hover { border-color: var(--acc); } button.kpi.on { border-color: var(--acc); box-shadow: 0 0 0 2px var(--acc2); } button.kpi:disabled { cursor: default; }
+.kpi span { display: block; } .kpi span.st-under { color: var(--warn); }
+.pbar { display: flex; gap: 1px; width: 100%; min-width: 120px; height: 9px; border-radius: 3px; overflow: hidden; background: var(--line); } .pbar.big { height: 16px; border-radius: 4px; }
+.pbar i { display: block; height: 100%; } .pbar .a, .legend .pa { background: #00736b; } .pbar .b, .legend .pb { background: #9ed3cd; } .pbar .c, .legend .pc { background: #d9685d; }
+.progress { padding: 12px 14px; } .prow { display: grid; grid-template-columns: 96px minmax(120px, 1fr) 320px; gap: 12px; align-items: center; padding: 3px 0; } .prow .pn { color: var(--ink2); } .prow.all .pn { font-weight: 600; color: var(--ink); } .prow .pt { color: var(--ink2); }
+.modal .prow { grid-template-columns: minmax(120px, 1fr) auto; margin-bottom: 4px; } .progress .legend { margin-top: 8px; }
+.whatcard { margin: 12px 0; } .whatcard summary { cursor: pointer; padding: 11px 14px; } .whatcard .whatif { padding: 4px 14px 14px; }
+.simbar { margin-top: 12px; } .sim tr[data-act] { cursor: pointer; } .sim .pcell { min-width: 190px; } .sim .pcell .hint { margin-top: 3px; } .fx { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 900px) { .prow, .modal .prow { grid-template-columns: 1fr; gap: 3px; } .simhead { flex-direction: column; } .card:has(> table.sim) { overflow-x: auto; } }

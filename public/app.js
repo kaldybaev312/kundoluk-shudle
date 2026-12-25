@@ -205,7 +205,7 @@ async function loadPub(v) { S.pub = S.week.published ? await api.getVersion(S.we
 let AR = null;
 const ar = () => AR || (AR = createArchiveUI({ S, api, $, $$, toast, act, busy, openModal, closeModal, download, render, plural, refreshDir, loadWeek }));
 let PL = null, ST = null;
-const pl = () => PL || (PL = createPlanUI({ S, api, $, $$, toast, act, busy, openModal, closeModal, render, plural, refreshDir, loadWeek }));
+const pl = () => PL || (PL = createPlanUI({ S, api, $, $$, toast, act, busy, download, openModal, closeModal, render, plural, refreshDir, loadWeek }));
 const st = () => ST || (ST = createSettingsUI({ S, api, $, $$, toast, act, render, refreshDir, renderSetup, renderPl3Card, onSaved: () => PL && PL.stale() }));
 async function refreshDir() { const b = await api.bootstrap(); S.boot = b; S.dir = b.dir; S.settings = b.settings; }
 

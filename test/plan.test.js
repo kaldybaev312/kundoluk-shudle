@@ -5,7 +5,7 @@ import { generate } from '../lib/solver.js';
 import { validate } from '../lib/validate.js';
 import { dayStatus, dayLimits, workDaysOf, trainingPlan, paintWeeks, weekKind, practiceEnd, PRESETS, practiceHoursOf, dualPlace, countDays, periodLabel } from '../lib/calendar.js';
 import { computeNeeds, eduYearBounds } from '../lib/needs.js';
-import { weekRoom, trimToRoom, topUpDays, fitsFullDays, simulateYear } from '../lib/plan.js';
+import { weekRoom, trimToRoom, topUpDays, fitsFullDays, simulateYear, progressOf, progressSum, finishDay } from '../lib/plan.js';
 import { ScheduleService } from '../lib/service.js';
 import { MemoryStore } from '../lib/stores.js';
 import { isoDate, addDays, parseIso } from '../lib/util.js';
@@ -302,4 +302,30 @@ test('база: одно подключение, перечитывается т
   await s.set('week:3', { n: 7, пусто: undefined }); assert.deepEqual(await s.get('week:3'), { n: 7 }); await s.del('week:3'); assert.equal(await s.get('week:3'), null);
   let tries = 0; const bad = new MongoStore('mongodb://u:тайна@x', 'т', { connect: async () => { tries++; throw new Error('нет связи mongodb://u:тайна@x'); } });
   await assert.rejects(bad.get('a'), (e) => /не отвечает/.test(e.message) && !/тайна/.test(e.message)); await assert.rejects(bad.get('a')); assert.equal(tries, 2);
+});
+
+// ---------- отчёт для руководства ----------
+test('выполнение плана: часы сходятся, последний день не позже конца года', () => {
+  const x = (kind, hoursYear, taught, left, late) => ({ kind, hoursYear, taught, left, late });
+  const g = { end: '2027-06-12', finish: '2027-06-07', subjects: [x('lesson', 68, 20, 10.4, true), x('lesson', 34, 10, 1, false), x('training', 100, 40, 0, false), x('practice', 80, 0, 24, true)] };
+  const q = progressOf(g);
+  assert.deepEqual([q.year, q.taught, q.lost, q.lostStudy, q.lostPractice, q.ahead], [282, 70, 34, 10, 24, 178]);
+  assert.equal(q.taught + q.ahead + q.lost, q.year); assert.ok(q.pctEnd < 100);
+  assert.equal(progressSum([g, g]).lost, 68);
+  assert.equal(finishDay(g), '2027-06-12'); assert.equal(finishDay({ end: '2027-07-05', finish: '2027-06-07' }), '2027-06-12');
+});
+test('отчёт в Word: сводка, страница группы, источник прочитанных часов', async () => {
+  const docx = await import('docx'), { buildPlanReport, planReportName } = await import('../lib/report-docx.js'), JSZip = (await import('jszip')).default;
+  const s = await service(), wk = '2027-01-11';
+  await s.saveSettings({ kundolukMaster: false });
+  await s.store.set('load', { rows: [...dualRows(), ...dualRows().map((r) => ({ ...r, id: r.id + '2', groupId: 'D2' }))] });
+  await s.saveDirectory({ groups: [{ ...dualGroup(), code: 'ДО-1' }, { ...dualGroup({ practice: [] }), id: 'D2', code: 'ДО/2-1' }] });
+  const text = async (data, o) => { const z = await JSZip.loadAsync(await docx.Packer.toBuffer(buildPlanReport(docx, data, o))); return (await z.file('word/document.xml').async('string')).replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, ''); };
+  const all = await s.planReport(wk), t = await text(all);
+  assert.equal(all.groups.length, 2); assert.ok(all.groups.every((g) => g.fact === 'plan' && g.months.length));
+  assert.match(t, /Выполнение учебного плана/); assert.match(t, /расчёт по доле прошедших учебных дней/); assert.match(t, /Группа ДО-1/); assert.match(t, /Группа ДО\/2-1/); assert.match(t, /Электроматериаловедение \(на предприятии\)/);
+  assert.doesNotMatch(t, /undefined|NaN|\*\*/);
+  const short = await text(all, { detail: false }); assert.doesNotMatch(short, /Группа ДО-1/); assert.match(short, /ДО-1/);
+  const one = await s.planReport(wk, { groupIds: ['D2'] }); assert.equal(one.groups.length, 1);
+  assert.equal(planReportName(one), 'Выполнение_плана_ДО-2-1_2027-01-11.docx'); assert.match(await text(one), /группа ДО\/2-1/);
 });

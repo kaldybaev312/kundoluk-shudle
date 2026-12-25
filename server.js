@@ -12,6 +12,8 @@ import { ScheduleService } from './lib/service.js';
 import { FileStore, MongoStore } from './lib/stores-node.js';
 import { buildTeacherReport, buildGroupReport } from './lib/report-xlsx.js';
 import { buildWorkbook } from './lib/export-xlsx.js';
+import * as docx from 'docx';
+import { buildPlanReport, planReportName } from './lib/report-docx.js';
 import { weekIdOf } from './lib/util.js';
 import { createRelay } from './lib/relay.js';
 
@@ -245,6 +247,18 @@ api.post('/kundoluk/load', h(async (req) => { const r = await svc.importKundoluk
 api.post('/kundoluk/weeks', h((req) => svc.applyKundolukWeeks(req.body || {})));
 api.post('/graph/from-kundoluk', h((req) => svc.graphFromKundoluk(req.body.types)));
 api.post('/graph/paint', h((req) => svc.paintGraph(req.body || {})));
+// отчёт для руководства в Word: { groupIds: [] — только эти группы, detail — страница на каждую группу }
+api.post('/weeks/:w/plan-report.docx', async (req, res) => {
+  try {
+    const { groupIds, detail } = req.body || {};
+    const data = await svc.planReport(req.params.w, { groupIds });
+    if (!data.groups.length) throw new Error('В отчёт не попала ни одна группа: нужна нагрузка с часами в год');
+    const buf = await docx.Packer.toBuffer(buildPlanReport(docx, data, { detail: detail !== false }));
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(planReportName(data))}`);
+    res.send(buf);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
 api.post('/weeks/:w/simulate', h((req) => svc.simulate(req.params.w, req.body || {})));
 api.post('/weeks/:w/apply-graph', h((req) => svc.applyGraphToWeek(req.params.w)));
 api.get('/weeks/:w/forecast/:g', h((req) => svc.forecast(req.params.w, req.params.g)));

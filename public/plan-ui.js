@@ -1,15 +1,15 @@
 // Вкладка «План на год»: успеет ли каждая группа (симуляция), график недель (учёба / П/П / без занятий),
-// «Настройка групп» — в groups-ui.js.
+// «Успеем ли к концу года» — в sim-ui.js, «Настройка групп» — в groups-ui.js.
 import { DAYS_SHORT, weekLabel, addDays, fmtDM, isoDate, mondayOf, parseIso } from '../lib/util.js';
 import { weekKind, weekPlan, groupCourse, COURSE_NAMES, countDays, dayHoursOf, practiceHoursOf, isAway, dualPeriods, dualInWeek } from '../lib/calendar.js';
 import { eduYearBounds } from '../lib/needs.js';
 import { createGroupsUI } from './groups-ui.js';
+import { createSimUI } from './sim-ui.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const MON = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const dmy = (iso) => (iso ? `${fmtDM(iso)}.${iso.slice(2, 4)}` : '');
 const spin = '<div class="empty-state"><span class="spinner"></span></div>';
-const STATUS = { ok: ['ok', 'успевает'], tight: ['warn', 'впритык'], late: ['err', 'не успевает'] };
 const KIND = { study: ['', 'учёба'], mt: ['4', 'П/П Пн–Чт, Пт–Сб учёба'], mf: ['5', 'П/П Пн–Пт'], all: ['6', 'П/П Пн–Сб'], custom: ['', 'П/П в свои дни'], dual: ['Д', 'дуальное обучение'], off: ['–', 'без занятий'], holiday: ['к', 'каникулы'] };
 const BRUSH = [['study', 'Учёба'], ['mt', 'П/П Пн–Чт'], ['mf', 'П/П Пн–Пт'], ['all', 'П/П Пн–Сб'], ['custom', 'П/П в свои дни…'], ['dual', 'Дуальное…'], ['off', 'Без занятий']];
 
@@ -51,55 +51,10 @@ export function createPlanUI(ctx) {
     let h = `<div class="seg sub2 big">${[['sim', '📈 Успеем ли к концу года'], ['graph', '📅 График года'], ['po', '👥 Настройка групп']].map(([k, n]) => `<button class="${p.tab === k ? 'on' : ''}" data-act="pl-tab" data-v="${k}">${n}</button>`).join('')}</div>`;
     const ready = S.load && (p.tab !== 'sim' || (p.base && p.baseWeek === S.weekId));
     if (!ready) { if (!p.loading) { p.loading = true; load().catch((e) => { toast(e.message, 'err'); p.err = e.message; }).finally(() => { p.loading = false; if (S.tab === 'plan') render(); }); } return h + (p.err && !p.loading ? `<div class="note err">${esc(p.err)}</div>` : spin); }
-    return h + (p.tab === 'sim' ? renderSim() : p.tab === 'graph' ? renderYear() : GR.renderGroups());
+    return h + (p.tab === 'sim' ? SIM.renderSim() : p.tab === 'graph' ? renderYear() : GR.renderGroups());
   }
 
   const filters = (extra = '') => { const p = P(); return `<div class="toolbar"><select class="inp" data-act="pl-course"><option value="">Все курсы</option>${Object.entries(COURSE_NAMES).map(([k, n]) => `<option value="${k}" ${p.course === k ? 'selected' : ''}>${n}</option>`).join('')}</select><input type="search" placeholder="Поиск группы" value="${esc(p.q || '')}" data-act="pl-q">${extra}</div>`; };
-
-  // ---------- симуляция ----------
-  function strip(g) {
-    return `<span class="wkbars">${g.weeks.map((w) => { const full = w.room ? w.pairs / w.room : 0; const c = w.kind === 'holiday' ? 'h' : w.dual ? 'd' : w.practice && !w.room ? 'p' : full > 0.95 ? 'f' : full > 0 ? 'n' : 'z'; return `<i class="${c}" style="height:${w.kind === 'holiday' || c === 'z' ? 3 : c === 'p' ? 10 : 3 + Math.round(Math.min(1, full) * 15)}px" title="${fmtDM(w.weekId)}: ${w.pairs} из ${w.room} пар${w.train ? `, П/О ${w.train} дн.` : ''}${w.practice ? `, П/П ${w.practice} дн.` : ''}${w.cut ? `, не влезло ${w.cut}` : ''}"></i>`; }).join('')}</span>`;
-  }
-  const whatText = (w) => [w.maxPairs ? `до ${w.maxPairs} пар в день` : '', w.workDays ? `учёба ${w.workDays.map((d) => DAYS_SHORT[d]).join(', ')}` : '', +w.loss ? `срывается ${w.loss} % занятий` : '', w.reserveWeeks != null && w.reserveWeeks !== '' ? `запас ${w.reserveWeeks} нед.` : ''].filter(Boolean).join(', ');
-  function renderSim() {
-    const p = P(), base = p.base, r = p.sim || base, t = r.total, b = base.total, w = p.what || {};
-    if (!base.groups.length) return `<div class="empty-state"><h2>Пока нечего считать</h2><p>Нужна нагрузка с часами в год. Загрузите её из Kundoluk — программа поставит недели до конца года и покажет, кто успеет, а кто нет.</p><button class="btn primary" data-act="load-kundoluk">⟳ Загрузить из Kundoluk</button></div>`;
-    const dl = (k) => (p.sim && t[k] !== b[k] ? ` <small class="${t[k] < b[k] ? 'st-ok' : 'st-over'}">было ${b[k]}</small>` : '');
-    const course = p.course, q = (p.q || '').toLowerCase();
-    const list = r.groups.filter((g) => (!course || g.course === course) && (!q || g.code.toLowerCase().includes(q)));
-    const over = r.teachers.filter((x) => x.over.length);
-    const canApply = p.sim && (w.maxPairs || w.workDays || (w.reserveWeeks != null && w.reserveWeeks !== ''));
-    return `<div class="kpis k5"><div class="kpi ${t.late ? 'bad' : ''}"><b>${t.late}${dl('late')}</b><span>групп: не успевают</span></div><div class="kpi"><b>${t.tight}${dl('tight')}</b><span>групп: впритык</span></div><div class="kpi good"><b>${t.ok}</b><span>групп: успевают</span></div><div class="kpi ${t.left ? 'bad' : ''}"><b>${t.left}${dl('left')}</b><span>часов не успеем прочитать</span></div><div class="kpi ${t.teachersOver ? 'bad' : ''}"><b>${t.teachersOver}${dl('teachersOver')}</b><span>преподавателей: не хватает дней</span></div></div>
-    <div class="card"><div class="hd"><h3>Что будет, если…</h3><span class="hint">ничего не сохраняется, пока не нажмёте «Применить»</span></div><div class="bd whatif">
-      <div class="field"><label>Пар в день, не больше</label><select class="inp" id="wf-max"><option value="">как сейчас (${S.settings.maxPairsPerDay})</option>${[3, 4, 5, 6].map((n) => `<option ${+w.maxPairs === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-      <div class="field"><label>Учебные дни</label><select class="inp" id="wf-days"><option value="">как сейчас</option><option value="5" ${w.workDays && w.workDays.length === 5 ? 'selected' : ''}>Пн–Пт</option><option value="6" ${w.workDays && w.workDays.length === 6 ? 'selected' : ''}>Пн–Сб</option></select></div>
-      <div class="field"><label>Срывается занятий</label><select class="inp" id="wf-loss">${[0, 5, 10, 15, 20].map((n) => `<option value="${n}" ${+w.loss === n ? 'selected' : ''}>${n ? n + ' %' : 'не срываются'}</option>`).join('')}</select></div>
-      <div class="field"><label>Запас в конце года</label><select class="inp" id="wf-res"><option value="">как сейчас (${S.settings.reserveWeeks} нед.)</option>${[0, 1, 2, 3, 4].map((n) => `<option value="${n}" ${String(w.reserveWeeks ?? '') === String(n) ? 'selected' : ''}>${n} нед.</option>`).join('')}</select></div>
-      <button class="btn primary" data-act="pl-run">Посчитать</button>${p.sim ? '<button class="btn" data-act="pl-reset">Сбросить</button>' : ''}</div>
-      ${p.sim ? `<div class="note ${t.late > b.late ? 'warn' : 'ok'}" style="margin:0 14px 14px"><b>Сценарий: ${esc(whatText(w)) || 'как сейчас'}.</b> Не успевают групп: ${b.late} → ${t.late}, останется часов: ${b.left} → ${t.left}. ${canApply ? '<button class="btn sm" data-act="pl-apply">Применить эти настройки</button>' : ''}</div>` : ''}</div>
-    ${filters()}
-    <div class="legend" style="margin:-4px 0 8px"><span><i class="lg-n"></i>учёба: выше — больше пар</span><span><i class="lg-f"></i>неделя занята полностью</span><span><i class="lg-p"></i>вся неделя П/П</span><span><i class="lg-d"></i>дуальное</span><span><i class="lg-h"></i>каникулы</span></div>
-    <div class="card"><table class="tlist hover sim"><thead><tr><th>Группа</th><th>Итог</th><th>Закончит</th><th title="Недели до конца года: высота — заполненность парами">По неделям</th><th title="Сколько пар ещё можно поставить до конца года">Свободно пар</th><th>П/О</th><th>П/П в графике</th><th>Что сделать</th></tr></thead><tbody>
-    ${list.map((g) => `<tr data-act="pl-g" data-id="${g.groupId}" style="cursor:pointer"><td><b>${esc(g.code)}</b><div class="hint">${COURSE_NAMES[g.course]}</div></td>
-      <td><span class="badge ${STATUS[g.status][0]}">${STATUS[g.status][1]}</span>${g.left ? `<div class="hint">останется ${Math.round(g.left)} ч</div>` : ''}</td>
-      <td class="nowrap">${g.status === 'late' && !g.left ? '<span class="st-over">нет места для П/П</span>' : g.finish ? `${dmy(addDays(g.finish, 5))}${g.weeksEarly > 0 ? `<div class="hint">запас ${g.weeksEarly} нед.</div>` : ''}` : g.left ? `<span class="st-over">после ${dmy(g.end)}</span>` : '<span class="muted">всё прочитано</span>'}</td>
-      <td>${strip(g)}</td><td class="${g.spare < 0 ? 'st-over' : ''}">${g.spare}</td>
-      <td class="nowrap">${g.training.year ? `${Math.round(g.training.year - g.training.taught)} ч${g.training.left ? ` <span class="st-over">−${Math.round(g.training.left)}</span>` : ''}` : '<span class="muted">—</span>'}</td>
-      <td class="nowrap">${g.dual ? `<span class="${g.dual.short >= g.practice.dayHours ? 'st-under' : 'st-ok'}">дуальное: ${g.dual.hours} из ${g.dual.need} ч</span>` : g.practice.year ? `<span class="${g.practice.diff === 0 ? 'st-ok' : 'st-under'}">${g.practice.graphDays} из ${g.practice.needDays} дн.</span>` : g.practice.graphDays ? `${g.practice.graphDays} дн.` : '<span class="muted">—</span>'}</td>
-      <td class="tips">${g.tips.map((x) => `<div>${esc(x.text)}</div>`).join('') || '<span class="muted">ничего</span>'}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">Нет групп по фильтру</td></tr>'}</tbody></table></div>
-    ${over.length ? `<div class="card" style="margin-top:14px"><div class="hd"><h3>Преподаватели, которым не хватает дней</h3></div><table class="tlist"><thead><tr><th>Преподаватель</th><th>Часов до конца года</th><th>В среднем в неделю</th><th>Самая тяжёлая неделя</th><th>Явка и лимит</th><th>Недель с перебором</th></tr></thead><tbody>${over.map((x) => `<tr><td><b>${esc(x.short)}</b></td><td>${x.hours}</td><td>${x.avg} ч</td><td>${dmy(x.peakWeek)} — ${x.peak} ч</td><td>${x.availDays} дн. × ${x.maxPerDay} пар</td><td class="st-over" title="${x.over.slice(0, 12).map((o) => `${dmy(o.weekId)}: ${o.pairs} пар${o.days ? ` + ${o.days} дн. П/О` : ''}`).join('; ')}">${x.over.length}</td></tr>`).join('')}</tbody></table><p class="hint" style="padding:0 14px 10px;margin:8px 0 0">Отдайте часть часов другому преподавателю или добавьте дни явки (Справочники → Преподаватели).</p></div>` : ''}
-    <p class="hint">Как считается: от прочитанного к ${esc(weekLabel(S.weekId))} программа «ставит» каждую следующую неделю по тем же правилам, что и автосоставление: часы ÷ недели, без окон, не больше ${S.settings.maxPairsPerDay} пар в день, П/П и каникулы — по графику, сорванное догоняется. Занятость преподавателей и кабинетов по парам здесь не проверяется — это делает составление недели.</p>`;
-  }
-  function openGroup(id) {
-    const p = P(), g = (p.sim || p.base).groups.find((x) => x.groupId === id); if (!g) return;
-    const sec = (t, xs) => (xs.length ? `<tr><td colspan="5" class="sec">${t}</td></tr>${xs.map((x) => `<tr><td title="${esc(x.subjectFull || '')}">${esc(x.subject)}</td><td>${x.hoursYear}</td><td>${x.taught}</td><td>${Math.round(x.planned)}</td><td class="${x.late ? 'st-over' : 'st-ok'}">${x.late ? Math.round(x.left) + ' ч' : '✓'}</td></tr>`).join('')}` : '');
-    openModal(`<div class="hd"><h3>${esc(g.code)} — план до ${dmy(g.end)}</h3><span class="badge ${STATUS[g.status][0]}">${STATUS[g.status][1]}</span></div><div class="bd">
-      ${g.tips.length ? `<div class="note ${g.status === 'late' ? 'err' : 'warn'}">${g.tips.map((x) => esc(x.text)).join('<br>')}</div>` : '<div class="note ok">План выполняется, менять ничего не нужно.</div>'}
-      <div class="simweeks">${g.weeks.map((w) => `<div class="${w.kind === 'holiday' ? 'h' : w.dual ? 'd' : w.practice ? 'p' : ''}" title="${esc(weekLabel(w.weekId))}"><small>${fmtDM(w.weekId)}</small><b>${w.kind === 'holiday' ? 'кан.' : w.room || w.pairs ? w.pairs : w.train ? '' : '—'}</b><small>${[w.train ? `О${w.train}` : '', w.practice ? `П${w.practice}` : '', w.dual ? `Д${w.dual}` : ''].filter(Boolean).join(' ') || '&nbsp;'}</small></div>`).join('')}</div>
-      <p class="hint">Число — пар в неделю; О — дней П/О, П — дней П/П${g.dual ? ', Д — дней на предприятии' : ''}.</p>
-      <table class="tlist"><thead><tr><th>Предмет</th><th>Ч/год</th><th>Прочитано</th><th>Поставим</th><th>Останется</th></tr></thead><tbody>${g.dual ? sec('Читают в лицее', g.subjects.filter((x) => !x.atWork)) + sec('На предприятии (дуальное)', g.subjects.filter((x) => x.atWork)) : sec('Предметы', g.subjects.filter((x) => x.kind !== 'practice' && x.kind !== 'training')) + sec('П/О', g.subjects.filter((x) => x.kind === 'training')) + sec('П/П (по графику)', g.subjects.filter((x) => x.kind === 'practice'))}</tbody></table>
-    </div><div class="ft"><button class="btn" data-act="card-g" data-id="${g.groupId}">Карточка группы</button><button class="btn" data-act="pl-goto" data-v="graph" data-id="${g.groupId}">График этой группы</button><button class="btn primary" data-act="close">Закрыть</button></div>`, 'wide');
-  }
 
   // ---------- график года ----------
   let grid = { gs: [], weeks: [] };
@@ -165,28 +120,15 @@ export function createPlanUI(ctx) {
     if (!(await act(() => api.saveDirectory({ groups: items }), msg))) return false;
     P().undo.push(old); await after(); return true;
   }
+  const SIM = createSimUI(ctx, { P, rowsOf, after });
   const GR = createGroupsUI(ctx, { P, groupsAll, rowsOf, yearOf, practiceOf, trainingOf, dualOf, saveGroups, stale });
 
   async function onAct(a, el) {
     const p = P(), v = el.dataset.v;
-    if (await GR.onAct(a, el)) return true;
+    if (await GR.onAct(a, el) || await SIM.onAct(a, el)) return true;
     switch (a) {
       case 'pl-tab': p.tab = v; p.err = null; render(); return true;
       case 'pl-goto': ctx.closeModal(); S.tab = 'plan'; p.tab = v; p.gf = ''; if (el.dataset.id) p.q = (S.dir.groups.find((g) => g.id === el.dataset.id) || {}).code || ''; render(); return true;
-      case 'pl-run': {
-        const d = $('#wf-days').value;
-        p.what = { maxPairs: +$('#wf-max').value || null, workDays: d ? Array.from({ length: +d }, (_, i) => i) : null, loss: +$('#wf-loss').value || 0, reserveWeeks: $('#wf-res').value };
-        const r = await act(() => busy('Считаю недели до конца года…', () => api.simulate(S.weekId, p.what))); if (r) { p.sim = r; render(); } return true;
-      }
-      case 'pl-reset': p.sim = null; p.what = {}; render(); return true;
-      case 'pl-apply': {
-        const w = p.what, patch = {};
-        if (w.maxPairs) { patch.maxPairsPerDay = w.maxPairs; if (S.settings.minPairsPerDay > w.maxPairs) patch.minPairsPerDay = w.maxPairs; }
-        if (w.workDays) { patch.workDays = w.workDays; patch.workDaysByCourse = {}; }
-        if (w.reserveWeeks !== '' && w.reserveWeeks != null) patch.reserveWeeks = +w.reserveWeeks;
-        if (await act(() => api.saveSettings(patch), 'Настройки применены')) { p.what = {}; await after(); } return true;
-      }
-      case 'pl-g': openGroup(el.dataset.id); return true;
       case 'pl-brush': p.brush = v; render(); return true;
       case 'pl-undo': await undo(); return true;
       default: return false;

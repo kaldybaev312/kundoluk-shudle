@@ -5,6 +5,7 @@ import { LocalStore } from '../lib/stores.js';
 import { parseWorkbook } from '../lib/parser.js';
 import { buildWorkbook } from '../lib/export-xlsx.js';
 import { buildTeacherReport, buildGroupReport } from '../lib/report-xlsx.js';
+import { buildPlanReport, planReportName } from '../lib/report-docx.js';
 import { weekIdOf } from '../lib/util.js';
 
 export class LocalApi {
@@ -51,6 +52,11 @@ export class LocalApi {
   graphFromKundoluk(t) { return this.svc.graphFromKundoluk(t); }
   applyGraph(w) { return this.svc.applyGraphToWeek(w); }
   paintGraph(o) { return this.svc.paintGraph(o); }
+  async planReportDocx(w, o = {}) {
+    const docx = await import('docx'), data = await this.svc.planReport(w, { groupIds: o.groupIds });
+    if (!data.groups.length) throw new Error('В отчёт не попала ни одна группа: нужна нагрузка с часами в год');
+    return { blob: await docx.Packer.toBlob(buildPlanReport(docx, data, { detail: o.detail !== false })), name: planReportName(data) };
+  }
   simulate(w, what) { return this.svc.simulate(w, what || {}); }
   forecast(w, g) { return this.svc.forecast(w, g); }
   substitutes(w, id) { return this.svc.substitutes(w, id); }

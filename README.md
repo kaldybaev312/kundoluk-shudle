@@ -108,6 +108,8 @@ npm start                # http://localhost:3070
 
 **План на год → Успеем ли к концу года** — программа неделя за неделей «проживает» год по тем же правилам, что и составление, и показывает по каждой группе: успевает / впритык / не успевает, когда закончит, сколько часов останется, хватает ли дней П/О и П/П, и что сделать (рабочие субботы, график П/П и т. д.).
 
+**📄 Отчёт в Word** — документ для руководства: итоги по лицею и курсам, кто не успевает и почему, таблица всех групп, преподаватели с перебором, место для подписи; дальше по странице на каждую группу — предметы, преподаватели, план, прочитано, что не помещается, нагрузка по месяцам. Можно взять все группы, один курс, только проблемные или одну группу (кнопка в окне группы). В отчёте указано, откуда взяты прочитанные часы: из архива, введены вручную или рассчитаны по плану.
+
 «Что будет, если…» — попробовать другое число пар в день, учебные дни, долю сорванных занятий, запас. Ничего не сохраняется, пока не нажато «Применить эти настройки».
 
 ## Удаление групп
@@ -228,7 +230,7 @@ GET /api/public/meta
 
 Каждый урок: `date`, `day`, `start`, `end`, `subject`, `subjectFull`, `groupCode`, `kundolukGradeId`, `teachers[{short, full, kundolukId}]`, `room`, `subgroup`.
 
-Админка (`x-auth`, если задан `ADMIN_PASSWORD`): `/api/weeks/:w`, `/api/import/parse` (multipart), `/api/import/apply`, `/api/weeks/:w/lessons`, `/move`, `/lock`, `/undo`, `/publish-preview`, `/publish`, `/generate`, `/export.xlsx`, `/api/load`, `/api/directory`, `/api/kundoluk/directory`, `/api/kundoluk/load`, `/api/graph/paint` (график П/П), `/api/weeks/:w/simulate` (прогноз до конца года), `/api/weeks/:w/kundoluk-plan`, `/api/backup`; мост: `/api/relay/*`.
+Админка (`x-auth`, если задан `ADMIN_PASSWORD`): `/api/weeks/:w`, `/api/import/parse` (multipart), `/api/import/apply`, `/api/weeks/:w/lessons`, `/move`, `/lock`, `/undo`, `/publish-preview`, `/publish`, `/generate`, `/export.xlsx`, `/api/load`, `/api/directory`, `/api/kundoluk/directory`, `/api/kundoluk/load`, `/api/graph/paint` (график П/П), `/api/weeks/:w/simulate` (прогноз до конца года), `/api/weeks/:w/plan-report.docx` (отчёт в Word), `/api/weeks/:w/kundoluk-plan`, `/api/backup`; мост: `/api/relay/*`.
 
 ## Kundoluk: вход и мост (как в Kundoluk+ для преподавателей)
 
@@ -280,12 +282,14 @@ lib/diff.js            сравнение версий
 lib/bells.js           звонки Kundoluk: время пар группы, весь день для П/О и П/П
 lib/needs.js           сколько ставить на неделю по часам в год и прочитанному
 lib/kdmatch.js         предмет из Excel → строка нагрузки Kundoluk («Спецтех.», сокращения)
+lib/report-docx.js     отчёт для руководства в Word
 lib/export-xlsx.js     экспорт в формат лицея (ExcelJS)
 lib/relay.js           ретранслятор моста (когда вкладки не видят друг друга)
 public/kundoluk.js     вход через мост, закладка «⚡ Мост расписания», запросы к Kundoluk
 public/kundoluk-push.js запись расписания в Kundoluk (подключается по пойманному запросу)
 lib/stores*.js         хранилища: файлы / MongoDB / localStorage
 public/plan-ui.js      вкладка «План на год»
+public/sim-ui.js       «Успеем ли к концу года» и отчёт в Word
 public/groups-ui.js    «План на год → Настройка групп»: дуальное, П/П, П/О, неделя, год
 public/dual-ui.js      какие предметы читают в лицее, какие на предприятии
 public/settings-ui.js  вкладка «Настройки»
