@@ -518,3 +518,57 @@ test('Kundoluk: отменённые не пишем, вместо заменя�
   await s.cancelLesson(WD, 'a', 'нет света'); await s.setSubstitute(WD, 'b', 'T2'); const p = await s.kundolukPlan(WD, 'draft');
   assert.deepEqual([p.ready, p.cancelled, p.replaced], [3, 1, 1]); assert.equal(p.items.find((i) => i.lessonId === 'b').staffId, 'kt1'); assert.ok(!p.items.some((i) => i.lessonId === 'a'));
 });
+
+// ---------- публикация недели, просмотр и замена одного урока в Kundoluk ----------
+function fakeSite({ weeks, conflicts = {}, refuse = {}, lessons = [], staff = [] }) {
+  const mains = {}, cells = {}, log = []; let n = 0; const Q = (p) => new URLSearchParams(p.split('?')[1] || '');
+  const call = async (p, body, method = 'POST') => {
+    const k = p.split('?')[0].split('/').pop(), g = Q(p).get('gradeId'); log.push([k, body, p]);
+    if (k === 'gradeschedulepublishdata') return { schoolId: 'sch', jugurtmoList: [...(mains[g] || [])], weeks: { $values: weeks[g].map((w) => ({ ...w })) } };
+    if (k === 'getsubgroupsandstaff') return { jugurtmoLookUpStaff: [{ objectId: 'T1', staffSubjectId: 'TS-1' }] };
+    if (k === 'newjugurtmomain') { const id = 'm' + ++n; (mains[body.GradeId] ||= []).push({ objectId: id, name: body.Name }); cells[id] = []; return true; }
+    if (k === 'savejugurtmoitem') { if (refuse[body.gradeId] === body.lesson) return false; cells[body.jugurtmoMainId].push(body); return true; }
+    if (k === 'getjugurtmoitemsbyjugurtmomainid') return Object.fromEntries(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => ['jugurtmos' + d, (cells[Q(p).get('jugurtmoMainId')] || []).filter((c) => c.weekday === i + 1)]));
+    const nameOf = (id) => (Object.values(mains).flat().find((m) => m.objectId === id) || {}).name || 'старый';
+    if (k === 'insertnewunischeduleweek') { const w = weeks[body.GradeId].find((x) => x.uniEduProgWeekId === body.UniEduProgWeekId); Object.assign(w, { objectId: 'w' + ++n, jugurtmoId: body.JugurtmoId, jugurtmoName: nameOf(body.JugurtmoId) }); return { success: true }; }
+    const w = Object.values(weeks).flat().find((x) => x.objectId && x.objectId === (Q(p).get('objectId') || Q(p).get('weekId')));
+    if (k === 'updateunischeduleweek') { Object.assign(w, { jugurtmoId: Q(p).get('jugurtmoMainId'), jugurtmoName: nameOf(Q(p).get('jugurtmoMainId')) }); return { success: true }; }
+    if (k === 'analyzeunischedulepublishconflicts') { const c = (conflicts[g] || (() => []))(weeks); return { success: true, hasConflicts: c.length > 0, conflicts: c.map((why) => ({ why })) }; }
+    if (k === 'publishunischeduleweek') { Object.assign(w, { isPublished: true, publishName: nameOf(w.jugurtmoId), publishDate: '2026-12-26T03:00:00' }); return { success: true, scheduleItemsCreated: (cells[w.jugurtmoId] || []).length, scheduleItemsDeleted: 0 }; }
+    if (k === 'getlessonsforstaffsubject') return { lessons: lessons.filter((x) => x.ss === body.staffSubjectId && x.lessonDay.startsWith(body.fromDate)) };
+    if (k === 'getavailablereplacementstaff') return staff;
+    if (k === 'newunistaffreplace') { for (const x of lessons) if (body.scheduleItemIds.includes(x.scheduleItemId)) x.alreadyReplaced = true; return { isSuccess: true, affectedScheduleItems: body.scheduleItemIds.length }; }
+    if (k === 'queryunischedulespecificgrades') return [{ gradeId: body.GradeId, scheduleDetails: { schedulesTue: [{ lesson: 2, bell: '09:30-10:50', subjectName: 'Б' }, { lesson: 1, bell: '8:00-9:20', subjectName: 'А' }, { lesson: 1, bell: '8:00-9:20', subjectName: 'А' }] } }];
+    throw new Error('лишний запрос ' + p);
+  };
+  return { call, log, weeks, did: (k) => log.filter((x) => x[0] === k).length };
+}
+const KW = (weekId, x = {}) => ({ objectId: null, jugurtmoId: null, uniEduProgWeekId: 'p' + weekId, isPublished: false, firstType: 1, secondType: 2, weekNo: 20, startDate: weekId, ...x });
+const OLD = (weekId, x = {}) => KW(weekId, { objectId: 'old' + weekId, jugurtmoId: 'm-old', jugurtmoName: '1-смена', isPublished: true, publishName: '1-смена', publishDate: '2026-12-26', ...x });
+test('Kundoluk: публикация недели всех групп — своё расписание, накладки, пропуск каникул и начавшихся', async () => {
+  const { runWeek, gradeWeeks, readWeek, weekState } = await import('../public/kundoluk-push.js'); const W = '2027-01-11', G = (id, items = [KI(1), KI(2)]) => ({ groupId: id, code: id, gradeId: id, bellId: 'B', items });
+  const site = fakeSite({ weeks: { a: [KW(W)], b: [OLD(W)], c: [KW(W, { firstType: 7, secondType: 0 })], d: [KW(W)], e: [KW(W)], f: [KW('2027-01-18')] }, refuse: { e: 2 }, conflicts: { a: (ws) => (ws.b[0].publishName === '1-смена' ? ['<b>Каб. 101</b> занят'] : []), d: () => ['Преподаватель занят'] } });
+  const o = { name: 'К', rooms: new Map(), weekId: W, today: '2026-12-26', publish: true, call: site.call }, r = await runWeek(['a', 'b', 'c', 'd', 'e', 'f'].map((x) => G(x)), o), st = () => Object.fromEntries(r.items.map((x) => [x.code, x.pub.state]));
+  assert.deepEqual(st(), { a: 'published', b: 'published', c: 'holiday', d: 'conflict', e: 'incomplete', f: 'none' }, '«а» мешало старое расписание «b» — опубликовано со второго раза');
+  assert.deepEqual(r.items.find((x) => x.code === 'd').pub.conflicts, ['Преподаватель занят']); assert.equal(site.weeks.b[0].publishName, 'К'); assert.equal(site.weeks.d[0].isPublished, false); assert.equal(site.weeks.e[0].isPublished, false, 'неполное не публикуем');
+  const p0 = site.did('publishunischeduleweek'), s0 = site.did('savejugurtmoitem'), again = await runWeek([G('a'), G('b')], o); assert.deepEqual(again.items.map((x) => x.pub.state), ['same', 'same']); assert.deepEqual([site.did('publishunischeduleweek'), site.did('savejugurtmoitem')], [p0, s0], 'готовое не трогаем');
+  assert.equal((await runWeek([G('d')], { ...o, force: true })).items[0].pub.state, 'published', 'завуч решил опубликовать с накладкой');
+  const live = fakeSite({ weeks: { a: [OLD(W)] } }), z = await runWeek([G('a')], { ...o, today: '2027-01-12', call: live.call }); assert.equal(z.items[0].pub.state, 'started'); assert.deepEqual([live.did('publishunischeduleweek'), live.did('newjugurtmomain')], [0, 0], 'начавшуюся неделю не перезаписываем');
+  assert.deepEqual([weekState({ weekId: W }, '2027-01-18'), weekState({ weekId: W }, '2027-01-17'), weekState(null, W)], ['past', 'ok', 'none']);
+  const ws = await gradeWeeks('b', { call: site.call }); assert.deepEqual([ws[0].name, ws[0].type, ws[0].published], ['К', 'теоретическое обучение / производственное обучение', true]);
+  const days = await readWeek('a', W, { call: site.call }); assert.deepEqual(days[1].map((x) => [x.bell, x.subject]), [['08:00-09:20', 'А'], ['09:30-10:50', 'Б']]);
+});
+test('Kundoluk: замена меняет один урок и не отправляется дважды; план знает, кто вместо кого', async () => {
+  const { sendSub } = await import('../public/kundoluk-push.js'), L = (id, g, x = {}) => ({ scheduleItemId: id, ss: 'TS-1', lessonDay: '2027-01-12T00:00:00', bell: '08:00-09:20', gradeName: g, alreadyReplaced: false, ...x });
+  const site = fakeSite({ weeks: {}, lessons: [L('i1', 'ДО-1 2.2'), L('i2', 'ДО-2 2.2'), L('i3', 'ДО-1 2.2', { bell: '09:30-10:50' })], staff: [{ staffSubjectId: 'TS-2', isFullyAvailable: true }, { staffSubjectId: 'TS-3', isFullyAvailable: false }] });
+  const s = { date: '2027-01-12', bell: '08:00-09:20', gradeName: 'ДО-1 2.2', staffSubjectId: 'TS-1', toStaffSubjectId: 'TS-2', swap: false }, go = (x = {}, today = '2027-01-11') => sendSub({ ...s, ...x }, { today, call: site.call });
+  assert.equal((await go({ toStaffSubjectId: 'TS-3' })).state, 'busy'); assert.equal((await go({ toStaffSubjectId: null })).state, 'manual'); assert.equal((await go({}, '2027-01-13')).state, 'past'); assert.equal((await go({ bell: '11:00-12:20' })).state, 'none');
+  assert.equal(site.did('newunistaffreplace'), 0); assert.equal((await go()).state, 'sent'); assert.deepEqual(site.log.at(-1)[1], { staffSubjectId: 'TS-1', replaceStaffSubjectId: 'TS-2', isSubjectReplace: false, scheduleItemIds: ['i1'] }); assert.equal((await go()).state, 'already'); assert.equal(site.did('newunistaffreplace'), 1);
+  const sv = await school(); await sv.saveDirectory({ groups: [{ id: 'G1', kundolukId: 'kg1', kundolukName: 'ДО-1 2.2 2025' }], teachers: [{ id: 'T1', kundolukId: 'kt1' }, { id: 'T2', kundolukId: 'kt2' }, { id: 'T3', kundolukId: 'kt3' }] });
+  await sv.store.set('load', { rows: ['T1', 'T2'].map((t) => ({ id: 'r' + t, groupId: t === 'T1' ? 'G1' : 'G2', subject: 'Физика', subjectFull: 'Физика', kind: 'lesson', teacherIds: [t], hoursYear: 60, source: 'kundoluk', kd: { subjectId: 'S', staffSubjectId: 'ss' + t } })) });
+  await sv.setSubstitute(WD, 'b', 'T2'); let p = await sv.kundolukPlan(WD, 'draft'); assert.deepEqual([p.subs[0].staffSubjectId, p.subs[0].toStaffSubjectId, p.subs[0].bell, p.subs[0].date, p.subs[0].sent], ['ssT1', 'ssT2', `${S1[2]}-${E1[2]}`, WD, null]); assert.equal(p.items.find((i) => i.lessonId === 'b').staffId, 'kt1', 'само расписание не меняется');
+  const { signOf } = await import('../public/kundoluk-push.js'), g1 = (x) => x.items.filter((i) => i.gradeId === 'kg1'), s1 = signOf(g1(p)); await sv.publish(WD, { force: true }); await sv.markKundolukPushed(WD, 2, { ok: 1, errors: 0, signs: { G1: s1 } }); p = await sv.kundolukPlan(WD, 'draft'); assert.equal(p.signs.G1, signOf(g1(p)), 'из-за замены группу перепубликовать не нужно');
+  await sv.moveLesson(WD, 'a', { day: 4, start: S1[0] }); p = await sv.kundolukPlan(WD, 'draft'); assert.notEqual(p.signs.G1, signOf(g1(p)), 'перенос урока виден');
+  await sv.markKundolukSubs(WD, { b: { to: 'T2', g: 'G1', text: 'замена' } }); await sv.markKundolukPushed(WD, 2, { ok: 1, errors: 0, fresh: ['G2'] }); assert.ok((await sv.kundolukPlan(WD, 'draft')).subs[0].sent, 'чужая группа'); await sv.markKundolukPushed(WD, 2, { ok: 1, errors: 0, fresh: ['G1'] }); assert.equal((await sv.kundolukPlan(WD, 'draft')).subs[0].sent, null, 'группу опубликовали заново — замену нужно отправить снова');
+  await sv.markKundolukSubs(WD, { b: { to: 'T2', text: 'замена' } }); assert.ok((await sv.kundolukPlan(WD, 'draft')).subs[0].sent); await sv.setSubstitute(WD, 'b', 'T3'); p = await sv.kundolukPlan(WD, 'draft'); assert.deepEqual([p.subs[0].sent, p.subs[0].toStaffSubjectId, p.stale.length], [null, null, 1], 'замену сменили — старую нужно отменить');
+});

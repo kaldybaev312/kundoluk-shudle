@@ -133,6 +133,7 @@ export class HttpApi {
   deleteGroups(ids) { return this._r('POST', '/api/groups/delete', { ids }); }
   restoreKdGroups(ids) { return this._r('POST', '/api/groups/restore-kd', { ids }); }
   kundolukPlan(w, v) { return this._r('GET', `/api/weeks/${w}/kundoluk-plan${v ? '?version=' + v : ''}`); }
+  kundolukSubs(w, marks) { return this._r('POST', `/api/weeks/${w}/kundoluk-subs`, { marks }); }
   kundolukPushed(w, version, result) { return this._r('POST', `/api/weeks/${w}/kundoluk-pushed`, { version, result }); }
   backup() { return this._r('GET', '/api/backup'); }
   restore(data) { return this._r('POST', '/api/restore', data); }

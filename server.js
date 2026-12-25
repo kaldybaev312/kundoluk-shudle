@@ -309,6 +309,7 @@ api.post('/survey-admin/review', h((req) => svc.surveyDecide(req.body.teacherId,
 api.post('/groups/delete', h((req) => svc.deleteGroups(req.body.ids)));
 api.post('/groups/restore-kd', h((req) => svc.restoreKdGroups(req.body.ids)));
 api.get('/weeks/:w/kundoluk-plan', h((req) => svc.kundolukPlan(req.params.w, req.query.version)));
+api.post('/weeks/:w/kundoluk-subs', h((req) => svc.markKundolukSubs(req.params.w, (req.body || {}).marks || {})));
 api.post('/weeks/:w/kundoluk-pushed', h((req) => svc.markKundolukPushed(req.params.w, req.body.version, req.body.result || {})));
 
 api.get('/backup', h(() => svc.backup()));

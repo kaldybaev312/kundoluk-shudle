@@ -147,6 +147,7 @@ export class LocalApi {
   deleteGroups(ids) { return this.svc.deleteGroups(ids); }
   restoreKdGroups(ids) { return this.svc.restoreKdGroups(ids); }
   kundolukPlan(w, v) { return this.svc.kundolukPlan(w, v); }
+  kundolukSubs(w, marks) { return this.svc.markKundolukSubs(w, marks); }
   kundolukPushed(w, v, r) { return this.svc.markKundolukPushed(w, v, r); }
   backup() { return this.svc.backup(); }
   restore(d) { return this.svc.restore(d); }
