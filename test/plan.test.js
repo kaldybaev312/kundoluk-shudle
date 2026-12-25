@@ -3,12 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generate } from '../lib/solver.js';
 import { validate } from '../lib/validate.js';
-import { dayStatus, dayLimits, workDaysOf, trainingPlan, paintWeeks, weekKind, practiceEnd, PRESETS } from '../lib/calendar.js';
+import { dayStatus, dayLimits, workDaysOf, trainingPlan, paintWeeks, weekKind, practiceEnd, PRESETS, practiceHoursOf, dualPlace, countDays, periodLabel } from '../lib/calendar.js';
 import { computeNeeds, eduYearBounds } from '../lib/needs.js';
 import { weekRoom, trimToRoom, topUpDays, fitsFullDays, simulateYear } from '../lib/plan.js';
 import { ScheduleService } from '../lib/service.js';
 import { MemoryStore } from '../lib/stores.js';
-import { isoDate } from '../lib/util.js';
+import { isoDate, addDays, parseIso } from '../lib/util.js';
 
 const S1 = ['08:00', '09:30', '11:00', '12:30'], E1 = ['09:20', '10:50', '12:20', '13:50'];
 const grp = (id, x = {}) => ({ id, code: id, slots: S1, ends: E1, offDays: [], ...x });
@@ -98,7 +98,7 @@ test('график П/П: закрасить недели, вернуть учё
   assert.deepEqual(['2026-10-05', '2026-10-12', '2026-10-19'].map((w) => weekKind(g, w)), ['mt', 'study', 'mt']);
   const kd = grp('К', { practice: [{ id: 'k', from: WK, to: '2026-10-10', days: [0, 1, 2, 3, 4, 5], source: 'kundoluk' }] });
   assert.equal(weekKind({ ...kd, practice: paintWeeks(kd, [WK], 'study') }, WK), 'study', 'ручное важнее Kundoluk');
-  assert.deepEqual(practiceEnd(grp('Г', { dayHours: 6 }), WK, PRESETS.mt, 48), { to: '2026-10-15', days: 8, hours: 48 });
+  assert.deepEqual(practiceEnd(grp('Г', { practiceHours: 6 }), WK, PRESETS.mt, 48), { to: '2026-10-15', days: 8, hours: 48 });
 });
 
 test('симуляция года: успевает — не успевает — после урезания недели', () => {
@@ -174,7 +174,7 @@ test('настройки: пустое число не становится ну
 
 test('П/П: пройдено ровно столько, сколько дней графика прошло; без графика — ничего', () => {
   const row = { id: 'p', groupId: 'g', source: 'kundoluk', kind: 'practice', hoursYear: 420, yearStart: '2026-09-01', yearEnd: '2027-06-30' };
-  const settings = { hoursPerPair: 2, daysPerWeek: 6, dayHoursByCourse: { c1: 7, c2: 7, m10: 7 }, holidays: [{ from: '2026-12-28', to: '2027-01-09' }] };
+  const settings = { hoursPerPair: 2, daysPerWeek: 6, practiceHoursByCourse: { c1: 7, c2: 7, m10: 7 }, holidays: [{ from: '2026-12-28', to: '2027-01-09' }] };
   const left = (practice, wk) => computeNeeds([row], wk, { settings, groups: new Map([['g', { id: 'g', code: 'A-1/25', practice }]]) }).get('p').remaining;
   const mt = (from, to) => [{ id: 'x', from, to, days: [0, 1, 2, 3], restOff: false }];
   assert.equal(left([], '2027-02-01'), 420);
@@ -194,4 +194,112 @@ test('график и симуляция через сервис; отмена �
   await assert.rejects(s.restore({ чужое: 1 }), /не резервная копия/);
   const b = await s.backup();
   assert.ok(b.dir && (await s.restore(b)).keys);
+});
+
+// ---------- часы П/П и дуальное обучение ----------
+test('часы П/П: по курсу 7/8/8, важнее — правило, группа, период; часы П/О отдельно', async () => {
+  const s = await service(); const st = await s.settings();
+  assert.deepEqual(['c1', 'c2', 'm10'].map((c) => practiceHoursOf(grp('Г', { courseManual: c }), st)), [7, 8, 8]);
+  const g = grp('Г', { courseManual: 'c1', rulePracticeHours: 6, practice: [{ from: WK, to: '2026-10-10', days: [0, 1], hours: 5 }] });
+  assert.equal(practiceHoursOf(g, st), 6);
+  assert.equal(practiceHoursOf({ ...g, practiceHours: 9 }, st), 9);
+  assert.equal(practiceHoursOf(g, st, WK), 5, 'у периода — свои часы');
+  assert.equal(countDays(g, WK, parseIso('2026-10-10'), st).practiceH, 10);
+  await assert.rejects(s.saveSettings({ practiceHoursByCourse: { c1: 20 } }), /от 1 до 12/);
+  await s.saveSettings({ practiceHoursByCourse: { c1: 6 } });
+  assert.deepEqual((await s.settings()).practiceHoursByCourse, { c1: 6, c2: 8, m10: 8 }, 'остальные курсы не сбились');
+});
+
+test('каникулы: П/П и дуальное продолжаются, только если так отмечено', () => {
+  const g = grp('Г', { practice: [{ from: WK, to: '2026-10-10', days: [0, 1, 2, 3, 4], kind: 'dual' }] });
+  const h = { from: WK, to: '2026-10-10' };
+  assert.equal(dayStatus(g, WK, { holidays: [h] }), 'holiday');
+  assert.equal(dayStatus(g, WK, { holidays: [{ ...h, keepPractice: true }] }), 'dual');
+  assert.equal(dayStatus(g, '2026-10-10', { holidays: [{ ...h, keepPractice: true }] }), 'holiday', 'день в лицее — всё равно каникулы');
+});
+
+const DS = { hoursPerPair: 2, daysPerWeek: 6, reserveWeeks: 0, minPairsPerDay: 1, maxPairsPerDay: 4, practiceHoursByCourse: { c1: 7, c2: 8, m10: 8 }, dayHoursByCourse: { c1: 6, c2: 7, m10: 7 }, holidays: [{ from: '2026-08-31', to: '2026-08-31' }] };
+const dualGroup = (x = {}) => grp('D1', { courseManual: 'm10', practice: [{ id: 'p', from: '2026-11-30', to: '2027-06-12', days: [0, 1, 2, 3, 5], restOff: false, kind: 'dual', source: 'manual' }], ...x });
+const kdRow = (id, subject, hoursYear, x = {}) => ({ id, groupId: 'D1', source: 'kundoluk', subject, subjectFull: subject, kind: 'lesson', teacherIds: ['T1'], hoursYear, yearStart: '2026-09-14', yearEnd: '2027-06-12', ...x });
+const dualRows = () => [kdRow('kg', 'Кыргызский язык', 60), kdRow('fv', 'Физическая культура', 60), kdRow('sp', 'Электроматериаловедение', 120), kdRow('po', 'П/О', 400, { kind: 'training', subjectFull: 'Производственное обучение' }), kdRow('pp', 'П/П', 480, { kind: 'practice', subjectFull: 'Производственная практика' })];
+
+test('дуальное: где читается предмет; завуч может поменять', () => {
+  const place = (n, s, k = 'lesson') => dualPlace({ subject: n, subjectFull: n, kind: k }, s);
+  assert.deepEqual(['Кыргызский язык', 'Физическая культура', 'Иностранный язык', 'История', 'Основы бизнеса и предпринимательства'].map((n) => place(n)), Array(5).fill('lyceum'));
+  assert.deepEqual(['Электроматериаловедение', 'Чтение чертежей и схем', 'Информационные технологии в профессиональной деятельности', 'Физиология питания'].map((n) => place(n)), Array(4).fill('work'));
+  assert.equal(place('Производственное обучение', {}, 'training'), 'work');
+  assert.equal(place('Электроматериаловедение', { dualSubjects: { электроматериаловедение: 'lyceum' } }), 'lyceum');
+  assert.equal(place('Производственная практика', { dualSubjects: { 'производственная практика': 'lyceum' } }, 'practice'), 'work', 'П/П всегда на предприятии');
+});
+
+test('дуальное: в лицее — только общие предметы, часы предприятия делятся по остатку', () => {
+  const g = dualGroup(), gm = new Map([['D1', g]]), rows = dualRows();
+  assert.equal(weekKind(g, '2027-01-11'), 'dual'); assert.match(periodLabel(g.practice[0]), /в лицее Пт/);
+  const at = (wk) => computeNeeds(rows, wk, { settings: DS, groups: gm });
+  const before = at('2026-11-23'), a = at('2027-02-01'), b = at('2027-02-08');
+  assert.ok(before.get('sp').away === false && before.get('sp').count + before.get('po').count > 0, 'до начала — обычные занятия');
+  for (const id of ['sp', 'po', 'pp']) { assert.equal(a.get(id).count, 0, id + ' в лицее не ставится'); assert.ok(a.get(id).away || id === 'pp'); }
+  const gain = ['sp', 'po', 'pp'].reduce((n, id) => n + b.get(id).taught - a.get(id).taught, 0);
+  assert.ok(Math.abs(gain - 40) <= 2, `неделя = 5 дней × 8 ч, а вышло ${gain}`);
+  assert.ok(b.get('pp').taught - a.get('pp').taught > b.get('sp').taught - a.get('sp').taught, 'где осталось больше — туда больше часов');
+  // введённое вручную: дальше считаются дуальные дни после отметки
+  const m = computeNeeds(rows.map((r) => (r.id === 'sp' ? { ...r, taughtManual: 120, taughtAsOf: '2027-01-11' } : r)), '2027-02-01', { settings: DS, groups: gm });
+  assert.equal(m.get('sp').remaining, 0);
+});
+
+test('дуальное: симуляция заканчивает план; спецпредметы в лицее не стоят', () => {
+  const g = dualGroup(), rows = dualRows(), wk = '2026-11-30';
+  const taught = new Map([...computeNeeds(rows, wk, { settings: DS, groups: new Map([['D1', g]]) })].map(([id, n]) => [id, n.taught]));
+  const sim = simulateYear({ rows, groups: [g], teachers: [{ id: 'T1', short: 'Т' }], weekId: wk, taught, settings: DS });
+  const q = sim.groups[0];
+  assert.equal(q.status, 'ok', JSON.stringify(q.tips)); assert.equal(q.left, 0);
+  assert.equal(q.dual.days, 28 * 5); assert.equal(q.dual.hours, 28 * 40);
+  assert.ok(q.weeks.every((w) => w.train === 0 && w.pairs <= 4), 'в лицее — один день общих предметов');
+  // мало дуальных дней — программа говорит, сколько не хватает
+  const few = simulateYear({ rows, groups: [dualGroup({ practice: [{ ...g.practice[0], days: [0] }], workDays: [0, 4] })], teachers: [], weekId: wk, taught, settings: DS }).groups[0];
+  assert.notEqual(few.status, 'ok'); assert.ok(few.dual.short > 0 && few.tips.some((t) => /предприятии/.test(t.text)));
+});
+
+test('дуальное через сервис: закраска, составление, дни «Дуальное» вместо П/П', async () => {
+  const s = await service(); const wk = '2027-01-11';
+  await s.saveDirectory({ groups: [{ ...dualGroup({ practice: [] }), code: 'ДО-1' }] });
+  const l = (id, d, i, subject, x = {}) => ({ id, groupId: 'D1', day: d, start: S1[i], end: E1[i], subject, subjectFull: subject, kind: 'lesson', teacherIds: ['T1'], ...x });
+  await s.applyGenerated(wk, [l('q1', 0, 0, 'Электроматериаловедение'), l('q2', 4, 0, 'Кыргызский язык'), { id: 'q3', groupId: 'D1', day: 1, start: null, end: null, allDay: true, subject: 'П/П', kind: 'practice', teacherIds: [], source: 'graph' }]);
+  await s.paintGraph({ items: [{ groupId: 'D1', weekIds: [wk] }], kind: 'dual', custom: { days: [0, 1, 2, 3, 5], hours: 7 } });
+  await s.applyGraphToWeek(wk);
+  const w = (await s.getWeek(wk)).draft.filter((x) => x.groupId === 'D1');
+  assert.deepEqual(w.filter((x) => x.dual).map((x) => x.day).sort(), [0, 1, 2, 3, 5]);
+  assert.ok(w.some((x) => x.id === 'q2') && !w.some((x) => x.id === 'q1' || x.id === 'q3'), 'день в лицее цел, остальное заменено');
+  const g = (await s.dir()).groups.find((x) => x.id === 'D1');
+  assert.equal(practiceHoursOf(g, await s.settings(), wk), 7); assert.equal(addDays(wk, 5), g.practice[0].to);
+});
+
+// ---------- база в облаке ----------
+function fakeCol() {
+  const m = new Map(), log = []; const pick = (d, o) => (o && o.projection ? { _id: d._id, updatedAt: d.updatedAt } : structuredClone(d));
+  return { m, log,
+    async findOne(q, o) { log.push(o ? 'сверка' : 'чтение'); const d = m.get(q._id); return d ? pick(d, o) : null; },
+    find(q, o) { log.push(o ? 'список' : 'пачка'); const xs = [...m.values()].filter((d) => (q._id instanceof RegExp ? q._id.test(d._id) : q._id.$in.includes(d._id))); return { toArray: async () => xs.map((d) => pick(d, o)) }; },
+    async updateOne(q, u) { log.push('запись'); m.set(q._id, { _id: q._id, ...structuredClone(u.$set) }); }, async deleteOne(q) { m.delete(q._id); } };
+}
+test('база: одно подключение, перечитывается только изменившееся, правки копий не портят память', async () => {
+  const { MongoStore } = await import('../lib/stores-node.js');
+  const col = fakeCol(); let opened = 0;
+  const s = new MongoStore('mongodb://x', 'т', { connect: async () => { opened++; await new Promise((r) => setTimeout(r, 10)); return col; } });
+  await Promise.all([s.get('dir'), s.get('load'), s.keys('week:')]); assert.equal(opened, 1);
+  for (let i = 0; i < 30; i++) col.m.set('week:' + i, { _id: 'week:' + i, updatedAt: new Date(1000 + i), value: { n: i } });
+  assert.equal((await s.keys('week:')).length, 30); col.log.length = 0;
+  for (let i = 0; i < 30; i++) assert.equal((await s.get('week:' + i)).n, i);
+  assert.deepEqual(col.log, [], 'недели уже в памяти');
+  const a = await s.get('week:1'); a.n = 99; assert.equal((await s.get('week:1')).n, 1);
+  // другой сервер изменил неделю — увидим после сверки, остальное не перечитываем
+  col.m.set('week:2', { _id: 'week:2', updatedAt: new Date(5000), value: { n: 'новое' } }); await s.keys('week:');
+  assert.equal((await s.get('week:2')).n, 'новое'); assert.deepEqual(col.log, ['список', 'пачка']);
+  // прошло время — всё сверяется одним запросом, читается только изменившееся
+  for (const x of s.mem.values()) x.seen = 0; col.m.set('week:5', { _id: 'week:5', updatedAt: new Date(6000), value: { n: 'ещё' } }); col.log.length = 0;
+  for (let i = 0; i < 30; i++) await s.get('week:' + i);
+  assert.deepEqual(col.log, ['список', 'чтение']); assert.equal((await s.get('week:5')).n, 'ещё');
+  await s.set('week:3', { n: 7, пусто: undefined }); assert.deepEqual(await s.get('week:3'), { n: 7 }); await s.del('week:3'); assert.equal(await s.get('week:3'), null);
+  let tries = 0; const bad = new MongoStore('mongodb://u:тайна@x', 'т', { connect: async () => { tries++; throw new Error('нет связи mongodb://u:тайна@x'); } });
+  await assert.rejects(bad.get('a'), (e) => /не отвечает/.test(e.message) && !/тайна/.test(e.message)); await assert.rejects(bad.get('a')); assert.equal(tries, 2);
 });

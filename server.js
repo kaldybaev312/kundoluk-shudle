@@ -284,4 +284,5 @@ const port = +env.PORT || 3070;
 // автопилот: каждые 10 минут проверяем, не пора ли подготовить следующую неделю
 const tick = () => svc.autopilotTick().then((r) => r && console.log('Автопилот:', JSON.stringify(r))).catch((e) => console.error('Автопилот:', e.message));
 setInterval(tick, 10 * 60 * 1000); setTimeout(tick, 15000);
+if (env.MONGODB_URI) store.keys('dir').then(() => console.log('База данных подключена')).catch((e) => console.error(e.message)); // подключаемся заранее, чтобы первый экран открылся быстро
 app.listen(port, () => console.log(`Расписание: http://localhost:${port}  (хранилище: ${env.MONGODB_URI ? 'MongoDB' : 'файлы'}; Kundoluk — через закладку «⚡ Мост расписания»)`));
